@@ -11,7 +11,8 @@ class DummyParser:
 
 
 def make_args(**overrides):
-    defaults = {'R1': None, 'R2': None, 'assembly': None, 'cds': None, 'scheme': None, 'outdir': None}
+    defaults = {'R1': None, 'R2': None, 'assembly': None, 'cds': None, 'scheme': None, 'outdir': None,
+                'allele_format': 'id', 'sample_id': None}
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
 
@@ -159,3 +160,58 @@ def test_validate_args_rejects_assembly_missing_scheme_fasta(tmp_path, monkeypat
 
     with pytest.raises(SystemExit):
         utils.validate_args(args, DummyParser())
+
+
+def test_validate_args_hash_format_rejects_unhashed_kma_scheme(scheme_prefix, tmp_path):
+    r1 = tmp_path / "r1.fastq"; r1.write_text("")
+    r2 = tmp_path / "r2.fastq"; r2.write_text("")
+    (tmp_path / "scheme.name").write_text("locusA_1\nlocusA_2\n")
+    args = make_args(R1=str(r1), R2=str(r2), scheme=scheme_prefix, outdir=str(tmp_path), allele_format='hash')
+
+    with pytest.raises(SystemExit):
+        utils.validate_args(args, DummyParser())
+
+
+def test_validate_args_hash_format_accepts_hashed_kma_scheme(scheme_prefix, tmp_path):
+    r1 = tmp_path / "r1.fastq"; r1.write_text("")
+    r2 = tmp_path / "r2.fastq"; r2.write_text("")
+    (tmp_path / "scheme.name").write_text("locusA_1_5d41402abc4b2a76b9719d911017c592\n")
+    args = make_args(R1=str(r1), R2=str(r2), scheme=scheme_prefix, outdir=str(tmp_path), allele_format='hash')
+
+    assert utils.validate_args(args, DummyParser()) is args
+
+
+def test_validate_args_hash_format_checks_blast_scheme_fasta(blast_scheme_prefix, tmp_path):
+    cds = tmp_path / "cds.fasta"; cds.write_text("")
+    (tmp_path / "scheme.fasta").write_text(">locusA_1\nACGT\n")
+    args = make_args(cds=str(cds), scheme=blast_scheme_prefix, outdir=str(tmp_path), allele_format='hash')
+
+    with pytest.raises(SystemExit):
+        utils.validate_args(args, DummyParser())
+
+    (tmp_path / "scheme.fasta").write_text(">locusA_1_5d41402abc4b2a76b9719d911017c592\nACGT\n")
+    assert utils.validate_args(args, DummyParser()) is args
+
+
+@pytest.mark.parametrize("r1, expected", [
+    ("/data/SAMN10130740_R1.fastq.gz", "SAMN10130740"),
+    ("SAMN10130740_1.fastq.gz", "SAMN10130740"),
+    ("S1_L001_R1_001.fastq.gz", "S1_L001"),
+    ("isolate-42.R1.fq", "isolate-42"),
+    ("sample.fastq", "sample"),
+])
+def test_derive_sample_id_from_r1(r1, expected):
+    args = make_args(R1=r1, R2="unused")
+
+    assert utils.derive_sample_id(args) == expected
+
+
+def test_derive_sample_id_from_assembly_and_cds():
+    assert utils.derive_sample_id(make_args(assembly="/x/GCA_0042_1.fasta")) == "GCA_0042_1"
+    assert utils.derive_sample_id(make_args(cds="iso7_cds.fna.gz")) == "iso7_cds"
+
+
+def test_derive_sample_id_prefers_explicit_sample_id():
+    args = make_args(R1="/data/SAMN1_R1.fastq.gz", R2="x", sample_id="my-sample")
+
+    assert utils.derive_sample_id(args) == "my-sample"

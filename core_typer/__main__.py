@@ -20,7 +20,10 @@ def main():
     parser = argparse.ArgumentParser(description='A cgMLST Typing Tool')
     parser.add_argument('-v', '--version', action='version', version='%(prog)s ' + __version__)
     parser.add_argument('-t', '--threads', type=int, default=1, help='Number of CPU threads to use (default: 1)')
-    parser.add_argument('-p', '--prefix', help='Prefix for output files (default: taken from R1 fastq file name)')
+    parser.add_argument('-s', '--sample-id', '-p', '--prefix', dest='sample_id',
+                        help='Sample id written to the allele profile (default: derived from the R1, assembly, or CDS file name). -p/--prefix is a deprecated alias.')
+    parser.add_argument('--allele-format', choices=allele_calling.ALLELE_FORMATS, default=allele_calling.DEFAULT_ALLELE_FORMAT,
+                        help='Allele identifiers in allele_profile.csv: md5 content hashes (locidex/GAS-compatible; requires a hash-prepared scheme) or the scheme\'s allele ids (default: %(default)s)')
     parser.add_argument('--min-identity', type=float, default=100.0, help='Minimum percent identity (default: 100.0)')
     parser.add_argument('--min-coverage', type=float, default=100.0, help='Minimum percent coverage (default: 100.0)')
     parser.add_argument('--multicopy-depth-ratio', type=float, default=allele_calling.MULTICOPY_MIN_DEPTH_RATIO,
@@ -39,6 +42,8 @@ def main():
     config.configure_logging({'log_level': args.log_level})
 
     args = utils.validate_args(args, parser)
+    sample_id = utils.derive_sample_id(args)
+    logging.info(f"Sample id: {sample_id}")
 
     now_str = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     analysis_tmpdir = os.path.join(args.tmpdir, f"{now_str}-core-typer-tmp")
@@ -130,7 +135,7 @@ def main():
 
     allele_profile_file = os.path.join(args.outdir, "allele_profile.csv")
     logging.info(f"Writing allele profile: {allele_profile_file}")
-    allele_calling.write_allele_profile(allele_calls, allele_profile_file)
+    allele_calling.write_allele_profile(allele_calls, allele_profile_file, sample_id, allele_format=args.allele_format)
     logging.debug(f"Writing allele profile completed: {allele_profile_file}")
     
     if not args.no_cleanup:

@@ -28,7 +28,8 @@ pip install -e .
 ## Usage
 
 ```
-usage: core-typer [-h] [-v] [-t THREADS] [-p PREFIX] [--min-identity MIN_IDENTITY] [--min-coverage MIN_COVERAGE]
+usage: core-typer [-h] [-v] [-t THREADS] [-s SAMPLE_ID] [--allele-format {hash,id}]
+                  [--min-identity MIN_IDENTITY] [--min-coverage MIN_COVERAGE]
                   [--multicopy-depth-ratio MULTICOPY_DEPTH_RATIO]
                   [--R1 R1] [--R2 R2] [--assembly ASSEMBLY] [--cds CDS] [--scheme SCHEME]
                   [--tmpdir TMPDIR] [--no-cleanup] [--log-level LOG_LEVEL] [--outdir OUTDIR]
@@ -40,8 +41,13 @@ options:
   -v, --version         show program's version number and exit
   -t THREADS, --threads THREADS
                         Number of CPU threads to use (default: 1)
-  -p PREFIX, --prefix PREFIX
-                        Prefix for output files (default: taken from R1 fastq file name)
+  -s SAMPLE_ID, --sample-id SAMPLE_ID, -p SAMPLE_ID, --prefix SAMPLE_ID
+                        Sample id written to the allele profile (default: derived from the R1,
+                        assembly, or CDS file name). -p/--prefix is a deprecated alias.
+  --allele-format {hash,id}
+                        Allele identifiers in allele_profile.csv: md5 content hashes
+                        (locidex/GAS-compatible; requires a hash-prepared scheme) or the
+                        scheme's allele ids (default: hash)
   --min-identity MIN_IDENTITY
                         Minimum percent identity (default: 100.0)
   --min-coverage MIN_COVERAGE
@@ -137,7 +143,10 @@ matches CGE cgMLSTFinder's approach.
 - `possible_multicopy_loci.csv` - one row per candidate hit, for any locus with more than one *substantial* hit. A genuine second gene copy can result in more than one hit being found for a locus instead of it being silently merged into the first - this is evidence of a *possible* duplication/multi-copy locus, not confirmation (core-typer doesn't yet combine or otherwise specially handle multi-copy loci - it still just calls the single best hit in `allele_calls.csv`). Empty if there's no such evidence.
   - For **read input**, secondary hits are filtered by depth: at high coverage a few stray reads map to other near-identical alleles of the same single-copy locus, and kma reports each as a shallow separate hit. A secondary hit only counts when its depth is at least `--multicopy-depth-ratio` (default 0.15) of the locus's best-hit depth, so a locus is flagged only when a second copy draws comparable coverage. Without this filter the report is dominated by shallow noise (e.g. thousands of loci flagged at 100x depth vs. a few dozen genuine candidates).
   - For **assembly/CDS input** there is no depth; hits are already deduplicated to distinct genomic regions, so any locus with more than one hit is reported.
-- `allele_profile.csv` - a two-row locus/allele_id matrix (header + one sample row) for downstream cgMLST comparison tools; always `-` for anything not `called`, regardless of `divergent` vs `no_hit`
+- `allele_profile.csv` - a "tall" profile, one row per locus in the scheme (scheme order), with columns `sample_id,locus_id,allele`. Every locus gets a row, so each file carries the full locus set, and profiles from many samples can be combined by concatenating them (dropping repeated headers). The `allele` value depends on `--allele-format`:
+  - `hash` (default): md5 content hashes, the allele identifiers [locidex](https://github.com/phac-nml/locidex), profile_dists and [GAS](https://github.com/phac-nml/genomic_address_service) use. A `called` locus reports its catalogued allele's hash (`closest_allele_hash`); a `divergent` locus with a `novel_allele_hash` reports that hash, so a new allele still contributes to profile distances instead of becoming missing data; anything else is `-`. Requires a hash-prepared scheme (see "Hash-based allele identifiers" below) - core-typer checks this before aligning and exits with an error if the scheme has no hashes. Note that with `--min-identity`/`--min-coverage` below 100, a `called` locus reports the hash of the catalogued allele it was called as, not of the sample's own observed sequence.
+  - `id`: the scheme's own allele ids - `allele_id` if `called`, otherwise `-` (novel alleles have no id).
+  - `sample_id` is `--sample-id` if given, otherwise derived from the input file name: R1 for reads (with sequence/compression extensions and a trailing read-1 marker such as `_R1`, `_R1_001` or `_1` removed), or the assembly/CDS file name without its extensions.
 - `qc.csv` - `num_loci`, `num_called_alleles`, `num_divergent`, `num_no_hit`, `num_possible_multicopy_loci`, `percent_called`, `mean_depth`, `stdev_depth` (`mean_depth`/`stdev_depth` are computed over loci with any hit - `called` or `divergent` - since `no_hit` loci have no depth measurement)
 - `blast_hits.tsv` - the raw `blastn` hit table (outfmt 6, with a column header), copied from the tmp directory so it stays reviewable after cleanup. `--assembly`/`--cds` runs only.
 
@@ -149,9 +158,11 @@ FASTA download into one combined FASTA (suitable as input for both
 `<locus_id>_<allele_id>_<md5_hash>` (the md5 is of the allele's own
 sequence). This lets `closest_allele_hash` show up in `allele_calls.csv` for
 called/divergent loci, so an allele can be cross-referenced by its content
-hash regardless of ID/numbering differences between schemes or tools.
-core-typer's parsers detect this hash suffix automatically and fall back
-cleanly to plain `<locus_id>_<allele_id>` schemes that don't have one.
+hash regardless of ID/numbering differences between schemes or tools. It is
+also required for the default hash-based `allele_profile.csv`
+(`--allele-format hash`). core-typer's parsers detect this hash suffix
+automatically and fall back cleanly to plain `<locus_id>_<allele_id>`
+schemes that don't have one - run those with `--allele-format id`.
 
 ## Testing
 

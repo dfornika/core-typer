@@ -342,6 +342,34 @@ def parse_locus_names_from_fasta(scheme_fasta_path):
     return locus_names
 
 
+def scheme_has_allele_hashes(scheme_names_path, is_fasta=False):
+    """
+    True if the scheme's template names carry an md5 allele-hash suffix
+    ("<locus_id>_<allele_id>_<md5>", see scripts/prepare_cgmlst_scheme.py).
+    Checks the first template name only - a scheme is prepared one way or the
+    other as a whole.
+
+    :param scheme_names_path: kma index .name file, or the combined scheme FASTA when is_fasta is True
+    :type scheme_names_path: str
+    :param is_fasta: Read FASTA headers (">..." lines) instead of one name per line
+    :type is_fasta: bool
+    :return: Whether the scheme has allele hashes
+    :rtype: bool
+    """
+    with open(scheme_names_path, 'r') as f:
+        for line in f:
+            line = line.strip()
+            if is_fasta:
+                if not line.startswith(">"):
+                    continue
+                line = line[1:].split()[0] if len(line) > 1 else ""
+            if not line:
+                continue
+            _locus_id, _allele_id, allele_hash = parse_template_name(line)
+            return allele_hash is not None
+    return False
+
+
 def parse_kma_consensus_fasta(kma_fsa_file):
     """
     Parse a kma "-ef" consensus fasta file (kma-out.fsa) into a dict of
