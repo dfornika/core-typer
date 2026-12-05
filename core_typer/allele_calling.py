@@ -7,6 +7,45 @@ logger = logging.getLogger(__name__)
 CLEAN_BASES = {"A", "C", "G", "T"}
 
 
+# Outcome of trying to turn a divergent locus's observed sequence into a
+# novel allele hash (allele call field "novel_allele_status"). Blank for loci
+# that aren't divergent.
+NOVEL_HASHED = "hashed"
+NOVEL_LOW_IDENTITY = "low_identity"
+NOVEL_LOW_COVERAGE = "low_coverage"
+NOVEL_NO_SEQUENCE = "no_sequence"
+NOVEL_INCOMPLETE = "incomplete"
+NOVEL_AMBIGUOUS = "ambiguous_bases"
+NOVEL_INTERNAL_STOP = "internal_stop"
+
+
+def empty_evidence_fields():
+    """
+    Per-locus evidence fields filled in by the novel-allele extraction
+    functions, all initially None:
+      - novel_allele_status: for a divergent locus, NOVEL_HASHED or the
+        reason no novel allele hash was produced (NOVEL_* constants)
+      - observed_sequence: the sample's own sequence at the locus, when one
+        was recovered (written to FASTA, not to allele_calls.csv)
+      - observed_length / ambiguous_bases / internal_stops: about that sequence
+      - source_seqid / source_start / source_end / source_strand: for
+        assembly/CDS input, where the locus lies - the contig (--assembly) or
+        CDS (--cds) the allele region is on, 1-based inclusive, and the strand
+        the allele reads on
+    """
+    return {
+        "novel_allele_status": None,
+        "observed_sequence": None,
+        "observed_length": None,
+        "ambiguous_bases": None,
+        "internal_stops": None,
+        "source_seqid": None,
+        "source_start": None,
+        "source_end": None,
+        "source_strand": None,
+    }
+
+
 def choose_best_allele(kma_results, min_identity=100.0, min_coverage=100.0):
     """
     Given a list of kma results for a specific locus, choose the best allele.
@@ -62,6 +101,7 @@ def choose_best_allele(kma_results, min_identity=100.0, min_coverage=100.0):
     # the exact template string, hash suffix included.
     best_allele["closest_allele_template"] = best_allele.get("template")
     best_allele["novel_allele_hash"] = None
+    best_allele.update(empty_evidence_fields())
     best_allele["num_hits"] = len(kma_results)
     if best_allele["query_identity"] >= min_identity and best_allele["template_coverage"] >= min_coverage:
         best_allele["call_status"] = "called"
@@ -111,6 +151,7 @@ def build_complete_allele_calls(locus_ids, parsed_kma_result, min_identity=100.0
                 "query_identity": None,
                 "depth": None,
             }
+            best_allele.update(empty_evidence_fields())
         allele_calls.append(best_allele)
 
     return allele_calls
@@ -210,6 +251,19 @@ def write_possible_multicopy_loci(multicopy_records, multicopy_loci_path):
             writer.writerow(record)
 
 
+def count_ambiguous_bases(sequence):
+    """Number of characters that aren't unambiguous uppercase A/C/G/T (see is_clean_sequence)."""
+    return sum(1 for base in sequence if base not in CLEAN_BASES)
+
+
+def _record_observed_sequence(allele_call, sequence):
+    """Store an observed sequence and its stats on an allele call."""
+    allele_call["observed_sequence"] = sequence
+    allele_call["observed_length"] = len(sequence)
+    allele_call["ambiguous_bases"] = count_ambiguous_bases(sequence)
+    allele_call["internal_stops"] = count_internal_stops(sequence)
+
+
 def is_clean_sequence(sequence):
     """
     True if sequence contains only unambiguous bases (A/C/G/T). Used to
@@ -253,7 +307,11 @@ def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.
     be submittable, and requires a clean (unambiguous) consensus, matching
     what CGE cgMLSTFinder does for its "hypothetical new allele" output.
 
-    Mutates each qualifying allele_call in place, setting novel_allele_hash.
+    Mutates every divergent allele_call in place: novel_allele_status records
+    the outcome (NOVEL_HASHED, or why not), the consensus and its stats are
+    stored whenever one was found (see empty_evidence_fields), and
+    novel_allele_hash is set for qualifying loci. internal_stops is reported
+    but not (yet) used as a filter for read input.
 
     :param allele_calls: One allele call record per locus, in scheme order
     :type allele_calls: list[dict]
@@ -269,12 +327,19 @@ def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.
         if allele_call["call_status"] != "divergent":
             continue
         if allele_call["template_coverage"] is None or allele_call["template_coverage"] < min_coverage:
+            allele_call["novel_allele_status"] = NOVEL_LOW_COVERAGE
             continue
 
         consensus = consensus_by_template.get(allele_call["closest_allele_template"])
-        if consensus is None or not is_clean_sequence(consensus):
+        if consensus is None:
+            allele_call["novel_allele_status"] = NOVEL_NO_SEQUENCE
+            continue
+        _record_observed_sequence(allele_call, consensus)
+        if not is_clean_sequence(consensus):
+            allele_call["novel_allele_status"] = NOVEL_AMBIGUOUS
             continue
 
+        allele_call["novel_allele_status"] = NOVEL_HASHED
         novel_allele_hash = hash_sequence(consensus)
         allele_call["novel_allele_hash"] = novel_allele_hash
         novel_alleles.append({
@@ -325,35 +390,56 @@ def template_extent_on_query(hit):
     return qstart - (slen - sstart), qend + (send - 1), True
 
 
-def observed_assembly_allele(hit, query_sequence, location=None, contig_sequence=None):
+def assembly_allele_region(hit, location=None):
     """
-    The sample's own sequence for a blast hit's locus, in the template's
-    orientation: the region the full template spans (template_extent_on_query).
+    Where the region the full template spans (template_extent_on_query) lies
+    on its source sequence.
 
-    When the query CDS's location on its contig is known (assembly input,
-    via pyrodigal), the region is cut from the contig - so an allele whose
-    ends run past the predicted CDS (e.g. a different start codon call) is
-    still recovered whole, matching locidex. Otherwise (user-supplied CDS)
-    it's cut from the query CDS itself.
+    With the query CDS's location on its contig (assembly input, via
+    pyrodigal), the source is the contig, so an allele whose ends run past
+    the predicted CDS (e.g. a different start codon call) is still delimited
+    whole, matching locidex. Without it (user-supplied CDS), the source is
+    the query CDS itself.
 
-    :return: The observed sequence, or None if the region runs off the end of the contig/CDS
-    :rtype: str | None
+    :param hit: A blast record (from parsers.parse_blast_result)
+    :type hit: dict
+    :param location: (contig_id, start, end, strand) of the query CDS, or None
+    :type location: tuple | None
+    :return: (source_seqid, start, end, reversed) - 1-based inclusive
+        coordinates on the source (may fall outside it), and whether the
+        allele reads on the source's reverse strand
+    :rtype: tuple[str, int, int, bool]
     """
     start, end, template_reversed = template_extent_on_query(hit)
-    if location is not None and contig_sequence is not None:
-        _contig_id, cds_start, cds_end, strand = location
+    if location is not None:
+        contig_id, cds_start, cds_end, strand = location
         if strand == 1:
             lo, hi, region_reversed = cds_start + start - 1, cds_start + end - 1, False
         else:
             lo, hi, region_reversed = cds_end - end + 1, cds_end - start + 1, True
+        return contig_id, lo, hi, region_reversed != template_reversed
+    return hit["query_seqid"], start, end, template_reversed
+
+
+def observed_assembly_allele(hit, query_sequence, location=None, contig_sequence=None):
+    """
+    The sample's own sequence for a blast hit's locus, in the template's
+    orientation: the region assembly_allele_region delimits, cut from the
+    contig when both location and contig_sequence are given, otherwise from
+    the query CDS.
+
+    :return: The observed sequence, or None if the region runs off the end of the contig/CDS
+    :rtype: str | None
+    """
+    if location is not None and contig_sequence is not None:
         source = contig_sequence
     else:
-        lo, hi, region_reversed = start, end, False
-        source = query_sequence
+        location, source = None, query_sequence
+    _seqid, lo, hi, is_reversed = assembly_allele_region(hit, location)
     if lo < 1 or hi > len(source):
         return None
     sequence = source[lo - 1:hi]
-    if region_reversed != template_reversed:
+    if is_reversed:
         sequence = reverse_complement(sequence)
     return sequence
 
@@ -373,7 +459,11 @@ def extract_assembly_novel_alleles(allele_calls, query_sequences, cds_locations=
       - the region lies within the contig/CDS
       - no ambiguous bases, and no internal stop codons
 
-    Mutates each qualifying allele_call in place, setting novel_allele_hash.
+    Mutates allele_calls in place (see empty_evidence_fields):
+      - every locus with a blast hit gets its source_* location
+      - every divergent locus gets novel_allele_status (NOVEL_HASHED, or why
+        not), plus the observed sequence and its stats when one was recovered
+      - qualifying loci get novel_allele_hash
 
     :param allele_calls: One allele call record per locus (from build_complete_allele_calls over blast hits)
     :type allele_calls: list[dict]
@@ -390,24 +480,45 @@ def extract_assembly_novel_alleles(allele_calls, query_sequences, cds_locations=
     contig_sequences = contig_sequences or {}
     novel_alleles = []
     for allele_call in allele_calls:
+        query_seqid = allele_call.get("query_seqid")
+        if query_seqid is None:
+            continue
+        query_sequence = query_sequences.get(query_seqid)
+        location = cds_locations.get(query_seqid)
+        contig_sequence = contig_sequences.get(location[0]) if location else None
+        if contig_sequence is None:
+            location = None
+        source_seqid, lo, hi, is_reversed = assembly_allele_region(allele_call, location)
+        allele_call["source_seqid"] = source_seqid
+        allele_call["source_start"] = lo
+        allele_call["source_end"] = hi
+        allele_call["source_strand"] = "-" if is_reversed else "+"
+
         if allele_call["call_status"] != "divergent":
             continue
         if allele_call.get("query_identity") is None or allele_call["query_identity"] < min_identity:
+            allele_call["novel_allele_status"] = NOVEL_LOW_IDENTITY
             continue
         if allele_call.get("template_coverage") is None or allele_call["template_coverage"] < min_coverage:
+            allele_call["novel_allele_status"] = NOVEL_LOW_COVERAGE
             continue
-        query_sequence = query_sequences.get(allele_call.get("query_seqid"))
         if query_sequence is None:
+            allele_call["novel_allele_status"] = NOVEL_NO_SEQUENCE
             continue
-        location = cds_locations.get(allele_call["query_seqid"])
-        contig_sequence = contig_sequences.get(location[0]) if location else None
         sequence = observed_assembly_allele(allele_call, query_sequence, location, contig_sequence)
         if sequence is None:
+            allele_call["novel_allele_status"] = NOVEL_INCOMPLETE
             continue
         sequence = sequence.upper()
-        if not is_clean_sequence(sequence) or count_internal_stops(sequence) > 0:
+        _record_observed_sequence(allele_call, sequence)
+        if not is_clean_sequence(sequence):
+            allele_call["novel_allele_status"] = NOVEL_AMBIGUOUS
+            continue
+        if allele_call["internal_stops"] > 0:
+            allele_call["novel_allele_status"] = NOVEL_INTERNAL_STOP
             continue
 
+        allele_call["novel_allele_status"] = NOVEL_HASHED
         novel_allele_hash = hash_sequence(sequence)
         allele_call["novel_allele_hash"] = novel_allele_hash
         novel_alleles.append({
@@ -419,53 +530,157 @@ def extract_assembly_novel_alleles(allele_calls, query_sequences, cds_locations=
     return novel_alleles
 
 
-def write_novel_alleles(novel_alleles, novel_alleles_path):
-    """
-    Write candidate novel allele sequences to a FASTA file, one entry per
-    locus, headers carrying the locus id and its content hash.
+def _fasta_header_value(value):
+    if isinstance(value, float):
+        return f"{value:g}"
+    return str(value)
 
-    :param novel_alleles: Novel allele records from extract_novel_alleles
-    :type novel_alleles: list[dict]
+
+def _novel_allele_fasta_header(allele_call, sequence_hash, sample_id=None, include_status=False):
+    """
+    ">locus_id|hash key=value ..." - the id is unique per distinct allele, so
+    FASTAs from many samples can be concatenated and deduplicated by id.
+    """
+    attributes = []
+    if include_status:
+        attributes.append(("status", allele_call.get("novel_allele_status")))
+    attributes += [
+        ("sample_id", sample_id),
+        ("closest_allele_id", allele_call.get("closest_allele_id")),
+        ("closest_allele_hash", allele_call.get("closest_allele_hash")),
+        ("query_identity", allele_call.get("query_identity")),
+        ("template_coverage", allele_call.get("template_coverage")),
+        ("length", allele_call.get("observed_length")),
+        ("depth", allele_call.get("depth")),
+        ("internal_stops", allele_call.get("internal_stops")),
+        ("ambiguous_bases", allele_call.get("ambiguous_bases")),
+    ]
+    if allele_call.get("source_seqid") is not None:
+        attributes.append((
+            "location",
+            f"{allele_call['source_seqid']}:{allele_call['source_start']}-{allele_call['source_end']}({allele_call['source_strand']})",
+        ))
+    attribute_text = " ".join(f"{key}={_fasta_header_value(value)}" for key, value in attributes if value is not None)
+    header = f">{allele_call['locus_id']}|{sequence_hash}"
+    return f"{header} {attribute_text}" if attribute_text else header
+
+
+def write_novel_alleles(allele_calls, novel_alleles_path, sample_id=None):
+    """
+    Write the hashed novel alleles (novel_allele_status NOVEL_HASHED) to a
+    FASTA file, one entry per locus. Headers are ">locus_id|hash" followed by
+    key=value evidence: sample_id, closest_allele_id/hash, query_identity,
+    template_coverage, length, depth (reads), internal_stops,
+    ambiguous_bases and location (assembly/CDS: seqid:start-end(strand)).
+
+    :param allele_calls: Allele calls after novel-allele extraction
+    :type allele_calls: list[dict]
     :param novel_alleles_path: The path to write the novel alleles fasta to
     :type novel_alleles_path: str
-    :return: None
+    :param sample_id: Sample id recorded in each header
+    :type sample_id: str | None
+    :return: Number of sequences written
+    :rtype: int
     """
+    num_written = 0
     with open(novel_alleles_path, 'w') as f:
-        for novel_allele in novel_alleles:
-            f.write(f">{novel_allele['locus_id']} novel_allele_hash={novel_allele['hash']}\n")
-            f.write(novel_allele['sequence'] + "\n")
+        for allele_call in allele_calls:
+            if allele_call.get("novel_allele_status") != NOVEL_HASHED:
+                continue
+            f.write(_novel_allele_fasta_header(allele_call, allele_call["novel_allele_hash"], sample_id) + "\n")
+            f.write(allele_call["observed_sequence"] + "\n")
+            num_written += 1
+    return num_written
 
 
-def write_allele_calls(allele_calls_file, allele_calls):
+def write_rejected_novel_alleles(allele_calls, rejected_path, sample_id=None):
     """
-    Write allele calls to a CSV file.
+    Write the observed sequences of divergent loci that were recovered but
+    not accepted as novel alleles (ambiguous bases, internal stops), for
+    troubleshooting. Same header format as write_novel_alleles, plus
+    status=<reason>; the hash in the id is the sequence's own md5 (as locidex
+    would compute it), even though it isn't used in the profile.
+
+    :return: Number of sequences written
+    :rtype: int
+    """
+    num_written = 0
+    with open(rejected_path, 'w') as f:
+        for allele_call in allele_calls:
+            sequence = allele_call.get("observed_sequence")
+            if sequence is None or allele_call.get("novel_allele_status") == NOVEL_HASHED:
+                continue
+            header = _novel_allele_fasta_header(allele_call, hash_sequence(sequence), sample_id, include_status=True)
+            f.write(header + "\n")
+            f.write(sequence + "\n")
+            num_written += 1
+    return num_written
+
+
+ALLELE_CALLS_FIELDNAMES = [
+    "sample_id",
+    "locus_id",
+    "allele",
+    "call_status",
+    "novel_allele_status",
+    "allele_id",
+    "closest_allele_id",
+    "closest_allele_hash",
+    "novel_allele_hash",
+    "multicopy",
+    "query_identity",
+    "template_identity",
+    "template_coverage",
+    "query_coverage",
+    "depth",
+    "score",
+    "evalue",
+    "template_length",
+    "observed_length",
+    "ambiguous_bases",
+    "internal_stops",
+    "num_hits",
+    "query_seqid",
+    "source_seqid",
+    "source_start",
+    "source_end",
+    "source_strand",
+]
+
+
+def write_allele_calls(allele_calls_file, allele_calls, sample_id=None, allele_format=None, multicopy_loci=None):
+    """
+    Write allele calls - the per-locus evidence behind the profile - to a CSV
+    file, one row per locus in the scheme. Columns are ALLELE_CALLS_FIELDNAMES:
+      - allele: the value written to allele_profile.csv for this locus
+      - multicopy: True if the locus is in possible_multicopy_loci.csv
+      - novel_allele_status and the observed-sequence/location fields: see
+        empty_evidence_fields
+    Fields that don't apply to the input type (depth/query_coverage for
+    assemblies, evalue/location for reads) are blank.
 
     :param allele_calls_file: The path to the allele calls file
     :type allele_calls_file: str
     :param allele_calls: The allele calls
     :type allele_calls: list[dict]
+    :param sample_id: Sample id written on every row
+    :type sample_id: str | None
+    :param allele_format: "hash" or "id" - see profile_allele()
+    :type allele_format: str | None
+    :param multicopy_loci: Locus ids flagged as possible multi-copy
+    :type multicopy_loci: set[str] | None
     :return: None
     """
-    output_fieldnames = [
-        "locus_id",
-        "call_status",
-        "allele_id",
-        "closest_allele_id",
-        "closest_allele_hash",
-        "novel_allele_hash",
-        "query_identity",
-        "template_identity",
-        "template_coverage",
-        "depth",
-        "score",
-        "template_length",
-        "num_hits",
-    ]
+    allele_format = allele_format or DEFAULT_ALLELE_FORMAT
+    multicopy_loci = multicopy_loci or set()
     with open(allele_calls_file, 'w') as f:
-        writer = csv.DictWriter(f, delimiter=',', fieldnames=output_fieldnames)
+        writer = csv.DictWriter(f, delimiter=',', fieldnames=ALLELE_CALLS_FIELDNAMES)
         writer.writeheader()
         for allele_call in allele_calls:
-            output_record = {fieldname: allele_call.get(fieldname) for fieldname in output_fieldnames}
+            output_record = {fieldname: allele_call.get(fieldname) for fieldname in ALLELE_CALLS_FIELDNAMES}
+            output_record["sample_id"] = sample_id
+            output_record["allele"] = profile_allele(allele_call, allele_format)
+            output_record["multicopy"] = allele_call["locus_id"] in multicopy_loci
             writer.writerow(output_record)
 
 

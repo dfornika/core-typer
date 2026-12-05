@@ -270,6 +270,10 @@ def test_extract_novel_alleles_finds_divergent_full_coverage_clean_consensus():
     assert novel_alleles[0]["sequence"] == "ACGTACGT"
     assert novel_alleles[0]["hash"] == allele_calling.hash_sequence("ACGTACGT")
     assert allele_calls[0]["novel_allele_hash"] == novel_alleles[0]["hash"]
+    assert allele_calls[0]["novel_allele_status"] == allele_calling.NOVEL_HASHED
+    assert allele_calls[0]["observed_sequence"] == "ACGTACGT"
+    assert allele_calls[0]["observed_length"] == 8
+    assert allele_calls[0]["ambiguous_bases"] == 0
 
 
 def test_extract_novel_alleles_looks_up_consensus_by_full_template_name():
@@ -300,6 +304,7 @@ def test_extract_novel_alleles_skips_called_loci():
 
     assert novel_alleles == []
     assert allele_calls[0]["novel_allele_hash"] is None
+    assert allele_calls[0]["novel_allele_status"] is None
 
 
 def test_extract_novel_alleles_skips_partial_coverage():
@@ -314,6 +319,8 @@ def test_extract_novel_alleles_skips_partial_coverage():
     novel_alleles = allele_calling.extract_novel_alleles(allele_calls, consensus_by_template)
 
     assert novel_alleles == []
+    assert allele_calls[0]["novel_allele_status"] == allele_calling.NOVEL_LOW_COVERAGE
+    assert allele_calls[0]["observed_sequence"] is None
 
 
 def test_extract_novel_alleles_skips_ambiguous_consensus():
@@ -328,6 +335,9 @@ def test_extract_novel_alleles_skips_ambiguous_consensus():
     novel_alleles = allele_calling.extract_novel_alleles(allele_calls, consensus_by_template)
 
     assert novel_alleles == []
+    assert allele_calls[0]["novel_allele_status"] == allele_calling.NOVEL_AMBIGUOUS
+    assert allele_calls[0]["observed_sequence"] == "ACGTNACGT"   # kept for rejected_novel_alleles.fsa
+    assert allele_calls[0]["ambiguous_bases"] == 1
 
 
 def test_extract_novel_alleles_skips_missing_consensus():
@@ -341,16 +351,53 @@ def test_extract_novel_alleles_skips_missing_consensus():
     novel_alleles = allele_calling.extract_novel_alleles(allele_calls, consensus_by_template={})
 
     assert novel_alleles == []
+    assert allele_calls[0]["novel_allele_status"] == allele_calling.NOVEL_NO_SEQUENCE
+
+
+def make_extracted_reads_calls():
+    allele_calls = [
+        allele_calling.choose_best_allele(
+            [make_kma_result("1", score=500, query_identity=98.0, template_coverage=100.0, allele_hash="abc")],
+            min_identity=100.0,
+        ),
+        allele_calling.choose_best_allele(
+            [make_kma_result("1", score=500, query_identity=98.0, template_coverage=100.0)
+             | {"locus_id": "locusB", "template": "locusB_1"}],
+            min_identity=100.0,
+        ),
+    ]
+    allele_calling.extract_novel_alleles(allele_calls, {"locusA_1_abc": "ATGGCTTAA", "locusB_1": "ATGNCTTAA"})
+    return allele_calls
 
 
 def test_write_novel_alleles(tmp_path):
-    novel_alleles = [{"locus_id": "locusA", "hash": "abc123", "sequence": "ACGT"}]
+    allele_calls = make_extracted_reads_calls()
     novel_alleles_path = tmp_path / "novel_alleles.fsa"
 
-    allele_calling.write_novel_alleles(novel_alleles, str(novel_alleles_path))
+    num_written = allele_calling.write_novel_alleles(allele_calls, str(novel_alleles_path), sample_id="s1")
 
-    content = novel_alleles_path.read_text()
-    assert content == ">locusA novel_allele_hash=abc123\nACGT\n"
+    assert num_written == 1
+    header, sequence = novel_alleles_path.read_text().splitlines()
+    novel_hash = allele_calling.hash_sequence("ATGGCTTAA")
+    assert header.startswith(f">locusA|{novel_hash} ")
+    for attribute in ("sample_id=s1", "closest_allele_id=1", "closest_allele_hash=abc", "query_identity=98",
+                      "template_coverage=100", "length=9", "internal_stops=0", "ambiguous_bases=0"):
+        assert attribute in header.split()
+    assert "status=" not in header
+    assert sequence == "ATGGCTTAA"
+
+
+def test_write_rejected_novel_alleles(tmp_path):
+    allele_calls = make_extracted_reads_calls()
+    rejected_path = tmp_path / "rejected_novel_alleles.fsa"
+
+    num_written = allele_calling.write_rejected_novel_alleles(allele_calls, str(rejected_path), sample_id="s1")
+
+    assert num_written == 1
+    header, sequence = rejected_path.read_text().splitlines()
+    assert header.startswith(f">locusB|{allele_calling.hash_sequence('ATGNCTTAA')} ")
+    assert "status=ambiguous_bases" in header.split()
+    assert sequence == "ATGNCTTAA"
 
 
 HASH_A = "5d41402abc4b2a76b9719d911017c592"
@@ -456,6 +503,7 @@ def test_write_allele_calls_includes_all_records(tmp_path):
     assert rows[0]["closest_allele_hash"] == "5d41402abc4b2a76b9719d911017c592"
     assert rows[0]["query_identity"] == "100.0"
     assert rows[0]["num_hits"] == "1"
+    assert list(rows[0]) == allele_calling.ALLELE_CALLS_FIELDNAMES
     assert rows[1]["locus_id"] == "locusB"
     assert rows[1]["allele_id"] == "-"
     assert rows[1]["call_status"] == "no_hit"
@@ -569,6 +617,9 @@ def test_extract_assembly_novel_alleles_hashes_observed_sequence():
 
     assert novel == [{"locus_id": "locusA", "hash": allele_calling.hash_sequence(NOVEL), "sequence": NOVEL}]
     assert calls[0]["novel_allele_hash"] == allele_calling.hash_sequence(NOVEL)
+    assert calls[0]["novel_allele_status"] == allele_calling.NOVEL_HASHED
+    # location on the CDS (no contig given), template extended from 13..30 to 11..31
+    assert (calls[0]["source_seqid"], calls[0]["source_start"], calls[0]["source_end"], calls[0]["source_strand"]) == ("q1", 11, 31, "+")
 
 
 def test_extract_assembly_novel_alleles_filters():
@@ -589,3 +640,28 @@ def test_extract_assembly_novel_alleles_filters():
 
     assert novel == []
     assert all(call["novel_allele_hash"] is None for call in calls)
+    assert [call.get("novel_allele_status") for call in calls] == [
+        allele_calling.NOVEL_LOW_IDENTITY,
+        allele_calling.NOVEL_LOW_COVERAGE,
+        None,
+        allele_calling.NOVEL_INTERNAL_STOP,
+        allele_calling.NOVEL_AMBIGUOUS,
+        allele_calling.NOVEL_NO_SEQUENCE,
+        allele_calling.NOVEL_INCOMPLETE,
+    ]
+    assert calls[3]["internal_stops"] == 1
+    assert calls[3]["observed_sequence"] == "ATGTAACGTAAAGCTGGCTAA"
+    assert calls[2]["source_seqid"] == "q1"   # called loci get a location too
+
+
+def test_extract_assembly_novel_alleles_reports_contig_location():
+    contig = "TTTTT" + _rc(NOVEL) + "TTTTT"   # allele on the contig's minus strand, positions 6..26
+    cds = NOVEL[:-3]
+    calls = [make_blast_call(1, 18, 1, 18, query_seqid="cds1")]
+
+    allele_calling.extract_assembly_novel_alleles(
+        calls, {"cds1": cds}, cds_locations={"cds1": ("contig1", 9, 26, -1)}, contig_sequences={"contig1": contig},
+    )
+
+    assert (calls[0]["source_seqid"], calls[0]["source_start"], calls[0]["source_end"], calls[0]["source_strand"]) == ("contig1", 6, 26, "-")
+    assert calls[0]["observed_sequence"] == NOVEL

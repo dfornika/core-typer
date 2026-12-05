@@ -9,6 +9,7 @@ ORFs, so it exercises the blast/parse/call path directly without depending on
 pyrodigal gene prediction (which --assembly would run first).
 """
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -212,4 +213,16 @@ def test_cds_novel_allele_gets_observed_sequence_hash(tmp_path):
     assert profile["locus0"] == hash_sequence(loci["locus0"])
     assert profile["locus1"] == hash_sequence(observed["locus1"])  # novel: the sample's own sequence
     fsa = (outdir / "novel_alleles.fsa").read_text()
-    assert f"novel_allele_hash={hash_sequence(observed['locus1'])}" in fsa
+    assert fsa.startswith(f">locus1|{hash_sequence(observed['locus1'])} ")
+    calls = {row["locus_id"]: row for row in csv.DictReader(open(outdir / "allele_calls.csv"))}
+    assert calls["locus1"]["novel_allele_status"] == "hashed"
+    assert calls["locus1"]["allele"] == hash_sequence(observed["locus1"])
+    assert calls["locus1"]["source_seqid"] == "cds_locus1"
+    assert calls["locus0"]["novel_allele_status"] == ""
+    assert (outdir / "rejected_novel_alleles.fsa").read_text() == ""
+    run_metadata = json.loads((outdir / "run_metadata.json").read_text())
+    assert run_metadata["input_type"] == "cds"
+    assert run_metadata["inputs"]["cds"]["md5"]
+    assert run_metadata["scheme"]["num_loci"] == len(loci)
+    assert run_metadata["summary"]["novel_allele_status_counts"] == {"hashed": 1}
+    assert "blastn" in run_metadata["tool_versions"]
