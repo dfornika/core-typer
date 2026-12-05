@@ -147,3 +147,25 @@ def test_hash_profile_with_hash_prepared_scheme(tmp_path):
     assert _read_profile(str(outdir)) == expected
     # sample id defaults to the input file name without its extension
     assert _read_profile_sample_ids(str(outdir)) == {"true_genome"}
+
+
+def test_locidex_db_cds_profile(tmp_path):
+    from conftest import make_locidex_db
+    scheme_records, true_genome_sequence, true_profile = synthetic_scheme.generate_scheme(
+        num_loci=10, alleles_per_locus=3, locus_length=300, seed=42,
+    )
+    db = tmp_path / "locidex_db"
+    hashes = make_locidex_db(scheme_records, str(db))
+    genome_fasta = tmp_path / "true_genome.fasta"
+    synthetic_scheme.write_fasta([("synthetic_genome", true_genome_sequence)], str(genome_fasta))
+
+    outdir = tmp_path / "out"
+    _run_core_typer(str(genome_fasta), str(db), str(outdir), str(tmp_path / "tmp"), allele_format="hash")
+
+    expected = {locus_id: hashes[(locus_id, allele_id)] for locus_id, allele_id in true_profile.items()}
+    assert _read_profile(str(outdir)) == expected
+
+    # allele ids come from meta.json locus_uid
+    outdir_id = tmp_path / "out_id"
+    _run_core_typer(str(genome_fasta), str(db), str(outdir_id), str(tmp_path / "tmp"), allele_format="id")
+    assert _read_profile(str(outdir_id)) == true_profile

@@ -164,6 +164,9 @@ def main(argv=None):
     if not profile_paths:
         parser.error("no input profiles given (pass them as arguments and/or with --input-list)")
     loci = read_list_file(args.loci) if args.loci else None
+    # Accept a locidex db's cgmlst.loci.txt as-is: it has a "locus_name" header line.
+    if loci and loci[0] in ('locus_name', 'locus_id'):
+        loci = loci[1:]
 
     try:
         if args.output == '-':

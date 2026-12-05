@@ -16,6 +16,7 @@ from . import config
 from . import parsers
 from . import utils
 from . import merge
+from . import scheme as scheme_mod
 
 
 def main():
@@ -40,7 +41,7 @@ def main():
     parser.add_argument('--R2', help='Read 2')
     parser.add_argument('--assembly', help='Assembly/contigs fasta; CDS are extracted with pyrodigal before typing (alternative to --R1/--R2)')
     parser.add_argument('--cds', help='Pre-extracted CDS fasta, one record per gene, e.g. from prodigal/prokka/bakta (alternative to --assembly)')
-    parser.add_argument('--scheme', help='cgMLST scheme')
+    parser.add_argument('--scheme', help='cgMLST scheme: a core-typer scheme file prefix, or a locidex database directory')
     parser.add_argument('--tmpdir', default='./tmp', help='Temporary directory (default: ./tmp)')
     parser.add_argument('--no-cleanup', action='store_true', help='Do not cleanup temporary directory')
     parser.add_argument('--log-level', default='info', help='Log level (default: info)')
@@ -63,11 +64,18 @@ def main():
 
     is_blast = bool(args.assembly or args.cds)
 
+    scheme = scheme_mod.resolve_scheme(args.scheme)
+    if scheme.is_locidex:
+        logging.info(f"Using locidex db: {args.scheme} ({len(scheme.locus_ids(is_blast))} loci)")
+
     alignment_params = {
         'threads': args.threads,
-        'scheme': args.scheme,
         'tmpdir': analysis_tmpdir,
     }
+    if is_blast:
+        alignment_params['scheme'] = scheme.blast_db
+    else:
+        alignment_params['scheme'] = scheme_mod.ensure_kma_index(scheme, os.path.join(analysis_tmpdir, "kma-index"))
     if is_blast:
         if args.cds:
             query_cds_file = args.cds
@@ -86,14 +94,14 @@ def main():
     if is_blast:
         blast_result_file = os.path.join(analysis_tmpdir, "blast-out.tsv")
         logging.debug(f"Parsing blast result file: {blast_result_file}")
-        parsed_alignment_result = parsers.parse_blast_result(blast_result_file)
+        parsed_alignment_result = parsers.parse_blast_result(blast_result_file, template_parser=scheme.parse_template)
         logging.debug(f"Parsing blast result file completed: {blast_result_file}")
         # Persist the raw blast hits (header included) to the output dir so they
         # remain reviewable after the tmp directory is cleaned up.
         blast_hits_file = os.path.join(args.outdir, "blast_hits.tsv")
         logging.info(f"Writing blast hits: {blast_hits_file}")
         shutil.copyfile(blast_result_file, blast_hits_file)
-        locus_ids = parsers.parse_locus_names_from_fasta(f"{args.scheme}.fasta")
+        locus_ids = scheme.locus_ids(is_blast=True)
         # Novel-allele extraction from an assembly hit's own matched region
         # isn't implemented yet - only reads-derived (kma -ef) consensus is
         # currently supported.
@@ -101,9 +109,9 @@ def main():
     else:
         kma_result_file = os.path.join(analysis_tmpdir, "kma-out.res")
         logging.debug(f"Parsing kma result file: {kma_result_file}")
-        parsed_alignment_result = parsers.parse_kma_result(kma_result_file)
+        parsed_alignment_result = parsers.parse_kma_result(kma_result_file, template_parser=scheme.parse_template)
         logging.debug(f"Parsing kma result file completed: {kma_result_file}")
-        locus_ids = parsers.parse_locus_names(f"{args.scheme}.name")
+        locus_ids = scheme.locus_ids(is_blast=False)
         kma_fsa_file = os.path.join(analysis_tmpdir, "kma-out.fsa")
         logging.debug(f"Parsing kma consensus fasta file: {kma_fsa_file}")
         consensus_by_template = parsers.parse_kma_consensus_fasta(kma_fsa_file)

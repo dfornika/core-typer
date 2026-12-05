@@ -18,6 +18,7 @@ and the per-CDS assembly approach mirrors [locidex](https://github.com/phac-nml/
 - For read input (`--R1`/`--R2`): [kma](https://bitbucket.org/genomicepidemiology/kma) on `PATH` (not a Python/pip dependency - install separately, e.g. `conda install -c bioconda kma`), and a cgMLST scheme indexed with `kma_index` (produces `<scheme>.name`, `<scheme>.comp.b`, etc.)
 - For assembly/CDS input (`--assembly`/`--cds`): NCBI `blastn`/`makeblastdb` on `PATH` (e.g. `conda install -c bioconda blast`), and a scheme indexed with `makeblastdb -dbtype nucl` (produces `<scheme>.nin`, `<scheme>.nsq`, etc.; large schemes are split into volumes - `<scheme>.00.nin`, ..., plus a `<scheme>.nal` alias - which is fully supported) - see "Assembly / CDS input" below for an important naming requirement
 - The two indexes can coexist under the same `--scheme` prefix if you want to support both input modes against one scheme
+- Alternatively, `--scheme` can point at a [locidex](https://github.com/phac-nml/locidex) database directory - see "Using a locidex database" below
 
 ## Installation
 
@@ -59,7 +60,7 @@ options:
   --R2 R2               Read 2
   --assembly ASSEMBLY   Assembly/contigs fasta; CDS are extracted with pyrodigal before typing (alternative to --R1/--R2)
   --cds CDS             Pre-extracted CDS fasta, one record per gene, e.g. from prodigal/prokka/bakta (alternative to --assembly)
-  --scheme SCHEME       cgMLST scheme
+  --scheme SCHEME       cgMLST scheme: a core-typer scheme file prefix, or a locidex database directory
   --tmpdir TMPDIR       Temporary directory (default: ./tmp)
   --no-cleanup          Do not cleanup temporary directory
   --log-level LOG_LEVEL
@@ -124,6 +125,23 @@ calling, so a locus with several similar catalogued alleles isn't mistaken
 for a multi-copy locus. Distinct CDS matching the same locus (a genuine
 duplication) are kept as separate hits.
 
+### Using a locidex database
+
+`--scheme` also accepts a [locidex](https://github.com/phac-nml/locidex)
+database directory (one containing `config.json`, `meta.json` and
+`blast/nucleotide/`), e.g. from
+[locidex-databases](https://github.com/phac-nml/locidex-databases):
+
+```
+core-typer --assembly assembly.fasta --scheme locidex-databases/db/wgmlst_salmonella --outdir out
+core-typer --R1 R1.fastq.gz --R2 R2.fastq.gz --scheme locidex-databases/db/wgmlst_salmonella --outdir out
+```
+
+- Loci, allele ids and allele hashes come from the db's `meta.json` (`locus_name`, `locus_uid`, `dna_seq_hash`); the blast db and FASTA are the db's own `blast/nucleotide/nucleotide.*`. No scheme preparation is needed, and hash-based profiles use the same hashes as locidex itself.
+- locidex dbs don't include a kma index, so the first **read** run against a db builds one with `kma_index` from the db's nucleotide FASTA, under `<db>/kma/`, and later runs reuse it. If the db directory isn't writable, the index is built in the run's `--tmpdir` instead (rebuilt every run).
+- Calling still uses core-typer's own `--min-identity`/`--min-coverage` thresholds, not the per-locus thresholds stored in `meta.json`.
+- A db's `cgmlst.loci.txt` (if present) lists its core loci; it can be passed directly to `core-typer merge --loci` (a leading `locus_name`/`locus_id` header line is skipped) to build a core-genome matrix from wgMLST profiles.
+
 ## Output files
 
 Calling an allele requires `query_identity` (mismatches within the aligned
@@ -167,7 +185,7 @@ gas mcluster -i dists/results.text -o clusters -t 10,5,0
 ```
 
 - Columns are the union of all loci across the inputs, in first-seen order (scheme order for core-typer output against one scheme). Inputs don't have to share a locus set - e.g. wgMLST/accessory loci, or profiles from different scheme versions - and a locus a sample has no row for is written as `-`, which profile_dists treats as missing.
-- `--loci <file>` (one locus per line) fixes the columns and their order instead - useful to keep query and reference matrices aligned, or to restrict to a core locus set. Listed loci found in no input are written as all `-`; unlisted loci are dropped.
+- `--loci <file>` (one locus per line; a leading `locus_name`/`locus_id` header line is skipped) fixes the columns and their order instead - useful to keep query and reference matrices aligned, or to restrict to a core locus set. Listed loci found in no input are written as all `-`; unlisted loci are dropped.
 - Each sample must come from exactly one input file, with at most one row per locus; inputs are fully validated before anything is written. An input file may hold more than one sample (e.g. an already-concatenated tall file).
 - Output goes to stdout unless `-o` is given. Memory use is bounded by the largest single input file, not by the size of the merged matrix.
 

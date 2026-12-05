@@ -47,40 +47,64 @@ def validate_args(args, parser):
     if has_assembly and importlib.util.find_spec('pyrodigal') is None:
         errors.append("pyrodigal is required for --assembly (CDS extraction). Install it (pip install pyrodigal) or supply pre-extracted CDS with --cds.")
 
+    # Imported here, not at module level: scheme imports utils (run_command).
+    from . import scheme as scheme_mod
+    is_locidex = scheme_mod.is_locidex_db(args.scheme)
+
     if has_blast_input:
         if shutil.which('blastn') is None:
             errors.append("blastn executable not found on PATH. Install blast (e.g. conda install -c bioconda blast) and ensure it is on PATH.")
-        # A blast nucleotide db can be single-volume (<scheme>.nin/.nsq),
+        blast_prefix = scheme_mod.locidex_nucleotide_prefix(args.scheme) if is_locidex else args.scheme
+        # A blast nucleotide db can be single-volume (<prefix>.nin/.nsq),
         # or - for any db over ~1GB, which includes essentially every real
-        # cgMLST scheme - multi-volume: individual volumes (<scheme>.00.nin,
-        # <scheme>.01.nin, ...) plus a <scheme>.nal alias file that blastn
-        # resolves from the same -db <scheme> argument. Accept any of these.
-        single_volume = os.path.isfile(f"{args.scheme}.nin") and os.path.isfile(f"{args.scheme}.nsq")
-        multi_volume = os.path.isfile(f"{args.scheme}.nal") or bool(glob.glob(f"{args.scheme}.[0-9][0-9].nin"))
+        # cgMLST scheme - multi-volume: individual volumes (<prefix>.00.nin,
+        # <prefix>.01.nin, ...) plus a <prefix>.nal alias file that blastn
+        # resolves from the same -db <prefix> argument. Accept any of these.
+        single_volume = os.path.isfile(f"{blast_prefix}.nin") and os.path.isfile(f"{blast_prefix}.nsq")
+        multi_volume = os.path.isfile(f"{blast_prefix}.nal") or bool(glob.glob(f"{blast_prefix}.[0-9][0-9].nin"))
         if not (single_volume or multi_volume):
-            errors.append(
-                f"Missing blast-indexed scheme files for {args.scheme} (expected "
-                f"{args.scheme}.nin/.nsq, a {args.scheme}.nal alias, or {args.scheme}.NN.nin "
-                f"volumes). Run makeblastdb -in <scheme.fasta> -dbtype nucl -out {args.scheme}"
-            )
-        if not os.path.isfile(f"{args.scheme}.fasta"):
-            errors.append(
-                f"Missing {args.scheme}.fasta - for --assembly runs, the combined scheme FASTA passed to "
-                f"makeblastdb must also be kept alongside the blast db, named <scheme>.fasta, so the full "
-                f"locus list can be read directly from it."
-            )
+            if is_locidex:
+                errors.append(f"locidex db {args.scheme} has no nucleotide blast db (expected {blast_prefix}.nin/.nsq).")
+            else:
+                errors.append(
+                    f"Missing blast-indexed scheme files for {args.scheme} (expected "
+                    f"{args.scheme}.nin/.nsq, a {args.scheme}.nal alias, or {args.scheme}.NN.nin "
+                    f"volumes). Run makeblastdb -in <scheme.fasta> -dbtype nucl -out {args.scheme}"
+                )
+        if not os.path.isfile(f"{blast_prefix}.fasta"):
+            if is_locidex:
+                errors.append(f"locidex db {args.scheme} is missing its nucleotide FASTA: {blast_prefix}.fasta")
+            else:
+                errors.append(
+                    f"Missing {args.scheme}.fasta - for --assembly runs, the combined scheme FASTA passed to "
+                    f"makeblastdb must also be kept alongside the blast db, named <scheme>.fasta, so the full "
+                    f"locus list can be read directly from it."
+                )
     else:
         if shutil.which('kma') is None:
             errors.append("kma executable not found on PATH. Install kma (https://bitbucket.org/genomicepidemiology/kma) and ensure it is on PATH.")
-        for scheme_ext in ['.name', '.comp.b']:
-            scheme_file = f"{args.scheme}{scheme_ext}"
-            if not os.path.isfile(scheme_file):
-                errors.append(f"Missing expected kma-indexed scheme file: {scheme_file}")
+        if is_locidex:
+            resolved = scheme_mod.resolve_scheme(args.scheme, load_meta=False)
+            if not scheme_mod.kma_index_is_complete(resolved.kma_db):
+                # Built automatically on first use (scheme.ensure_kma_index).
+                if shutil.which('kma_index') is None:
+                    errors.append("kma_index executable not found on PATH; it is needed to index the locidex db for read input.")
+                if not os.path.isfile(resolved.fasta):
+                    errors.append(f"locidex db {args.scheme} is missing its nucleotide FASTA: {resolved.fasta}")
+        else:
+            for scheme_ext in ['.name', '.comp.b']:
+                scheme_file = f"{args.scheme}{scheme_ext}"
+                if not os.path.isfile(scheme_file):
+                    errors.append(f"Missing expected kma-indexed scheme file: {scheme_file}")
+            comp_b = f"{args.scheme}.comp.b"
+            if os.path.isfile(comp_b) and os.path.getsize(comp_b) == 0 and os.path.isfile(f"{args.scheme}.name") and os.path.getsize(f"{args.scheme}.name") > 0:
+                errors.append(f"{comp_b} is empty - the kma index build was probably killed (out of memory) before finishing. Re-run kma_index.")
 
     # A hash-based profile needs allele hashes in the scheme's template names.
     # Check up front (only once the scheme files are known to exist) rather
-    # than discovering it after a long alignment.
-    if not errors and getattr(args, 'allele_format', 'hash') == 'hash':
+    # than discovering it after a long alignment. locidex dbs always carry
+    # hashes (meta.json dna_seq_hash).
+    if not errors and not is_locidex and getattr(args, 'allele_format', 'hash') == 'hash':
         if has_blast_input:
             names_path, is_fasta = f"{args.scheme}.fasta", True
         else:
