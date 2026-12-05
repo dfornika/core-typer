@@ -461,3 +461,22 @@ def test_write_allele_calls_includes_all_records(tmp_path):
     assert rows[1]["call_status"] == "no_hit"
     assert rows[1]["closest_allele_id"] == ""
     assert rows[1]["num_hits"] == "0"
+
+
+def test_hash_sequence_matches_locidex_normalization():
+    import hashlib
+    # locidex hashes str(seq).lower().replace('-', '')
+    expected = hashlib.md5("atgaaacgctaa".encode()).hexdigest()
+
+    assert allele_calling.hash_sequence("ATGAAACGCTAA") == expected
+    assert allele_calling.hash_sequence("atgaaacgctaa") == expected
+    assert allele_calling.hash_sequence("ATG-AAA-CGC-TAA\n") == expected
+
+
+def test_hash_sequence_known_locidex_db_value():
+    # SALM_1 allele 1 from the locidex wgMLST Salmonella db (locidex.txt):
+    # its dna_seq_hash column is b4274ef4437fc70e7f10ae7774848885
+    seq = ("ATGAACGAATTTAAGAGGTGTATACGCGTGTTCAGTCACTCTCCCTTTAAAGTCCGGTTAATGCTGCTCTCTATGTTGTG"
+           "CGATATGATCAACGGCAAACCGGAGCAGGATAACCCTTCCACGAAATAA")
+
+    assert allele_calling.hash_sequence(seq) == "b4274ef4437fc70e7f10ae7774848885"

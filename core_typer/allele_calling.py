@@ -219,15 +219,27 @@ def is_clean_sequence(sequence):
     return set(sequence) <= CLEAN_BASES
 
 
+def normalize_sequence_for_hash(sequence):
+    """
+    Canonical form of a DNA sequence for hashing: lowercase, with alignment
+    gaps ("-") and surrounding whitespace removed. This is exactly what
+    locidex does before hashing (locidex/format.py), so the same allele
+    sequence gets the same md5 in core-typer and locidex profiles.
+    """
+    return sequence.strip().lower().replace("-", "")
+
+
 def hash_sequence(sequence):
     """
     Content hash for an allele sequence, used both to embed a stable
     identifier in a prepared scheme (see scripts/prepare_cgmlst_scheme.py)
     and to fingerprint an observed novel-allele candidate for the same
-    comparison. MD5 is used only as a content identifier here (not for any
-    security purpose), matching the convention CGE cgMLSTFinder itself uses.
+    comparison. The sequence is normalized first (normalize_sequence_for_hash)
+    so hashes match locidex's for the same sequence regardless of case.
+    MD5 is used only as a content identifier here (not for any security
+    purpose).
     """
-    return hashlib.md5(sequence.encode("utf-8")).hexdigest()
+    return hashlib.md5(normalize_sequence_for_hash(sequence).encode("utf-8")).hexdigest()
 
 
 def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.0):

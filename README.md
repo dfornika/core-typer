@@ -177,7 +177,11 @@ gas mcluster -i dists/results.text -o clusters -t 10,5,0
 FASTA download into one combined FASTA (suitable as input for both
 `kma_index` and `makeblastdb`), with headers of the form
 `<locus_id>_<allele_id>_<md5_hash>` (the md5 is of the allele's own
-sequence). This lets `closest_allele_hash` show up in `allele_calls.csv` for
+sequence, normalized the same way [locidex](https://github.com/phac-nml/locidex)
+does it - lowercased, with `-` gaps removed - so the same allele has the same
+hash in core-typer and locidex profiles). Schemes prepared before this
+normalization was introduced carry uppercase-sequence hashes and should be
+re-prepared and re-indexed. This lets `closest_allele_hash` show up in `allele_calls.csv` for
 called/divergent loci, so an allele can be cross-referenced by its content
 hash regardless of ID/numbering differences between schemes or tools. It is
 also required for the default hash-based `allele_profile.csv`
