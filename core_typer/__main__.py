@@ -5,6 +5,7 @@ import datetime
 import logging
 import os
 import shutil
+import sys
 
 from . import __version__
 from . import alignment
@@ -14,10 +15,17 @@ from . import qc
 from . import config
 from . import parsers
 from . import utils
+from . import merge
 
 
 def main():
-    parser = argparse.ArgumentParser(description='A cgMLST Typing Tool')
+    # Subcommand dispatch: "core-typer merge ..." combines allele profiles.
+    # Typing itself stays the bare "core-typer --R1 ..." form for compatibility.
+    if len(sys.argv) > 1 and sys.argv[1] == 'merge':
+        return merge.main(sys.argv[2:])
+
+    parser = argparse.ArgumentParser(description='A cgMLST Typing Tool',
+                                     epilog='To combine allele profiles from many samples into one matrix, run: core-typer merge --help')
     parser.add_argument('-v', '--version', action='version', version='%(prog)s ' + __version__)
     parser.add_argument('-t', '--threads', type=int, default=1, help='Number of CPU threads to use (default: 1)')
     parser.add_argument('-s', '--sample-id', '-p', '--prefix', dest='sample_id',

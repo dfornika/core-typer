@@ -143,12 +143,33 @@ matches CGE cgMLSTFinder's approach.
 - `possible_multicopy_loci.csv` - one row per candidate hit, for any locus with more than one *substantial* hit. A genuine second gene copy can result in more than one hit being found for a locus instead of it being silently merged into the first - this is evidence of a *possible* duplication/multi-copy locus, not confirmation (core-typer doesn't yet combine or otherwise specially handle multi-copy loci - it still just calls the single best hit in `allele_calls.csv`). Empty if there's no such evidence.
   - For **read input**, secondary hits are filtered by depth: at high coverage a few stray reads map to other near-identical alleles of the same single-copy locus, and kma reports each as a shallow separate hit. A secondary hit only counts when its depth is at least `--multicopy-depth-ratio` (default 0.15) of the locus's best-hit depth, so a locus is flagged only when a second copy draws comparable coverage. Without this filter the report is dominated by shallow noise (e.g. thousands of loci flagged at 100x depth vs. a few dozen genuine candidates).
   - For **assembly/CDS input** there is no depth; hits are already deduplicated to distinct genomic regions, so any locus with more than one hit is reported.
-- `allele_profile.csv` - a "tall" profile, one row per locus in the scheme (scheme order), with columns `sample_id,locus_id,allele`. Every locus gets a row, so each file carries the full locus set, and profiles from many samples can be combined by concatenating them (dropping repeated headers). The `allele` value depends on `--allele-format`:
+- `allele_profile.csv` - a "tall" profile, one row per locus in the scheme (scheme order), with columns `sample_id,locus_id,allele`. Every locus gets a row, so each file carries the full locus set. Use `core-typer merge` to combine many samples' profiles into the wide matrix profile_dists / GAS expect (see "Merging profiles" below). The `allele` value depends on `--allele-format`:
   - `hash` (default): md5 content hashes, the allele identifiers [locidex](https://github.com/phac-nml/locidex), profile_dists and [GAS](https://github.com/phac-nml/genomic_address_service) use. A `called` locus reports its catalogued allele's hash (`closest_allele_hash`); a `divergent` locus with a `novel_allele_hash` reports that hash, so a new allele still contributes to profile distances instead of becoming missing data; anything else is `-`. Requires a hash-prepared scheme (see "Hash-based allele identifiers" below) - core-typer checks this before aligning and exits with an error if the scheme has no hashes. Note that with `--min-identity`/`--min-coverage` below 100, a `called` locus reports the hash of the catalogued allele it was called as, not of the sample's own observed sequence.
   - `id`: the scheme's own allele ids - `allele_id` if `called`, otherwise `-` (novel alleles have no id).
   - `sample_id` is `--sample-id` if given, otherwise derived from the input file name: R1 for reads (with sequence/compression extensions and a trailing read-1 marker such as `_R1`, `_R1_001` or `_1` removed), or the assembly/CDS file name without its extensions.
 - `qc.csv` - `num_loci`, `num_called_alleles`, `num_divergent`, `num_no_hit`, `num_possible_multicopy_loci`, `percent_called`, `mean_depth`, `stdev_depth` (`mean_depth`/`stdev_depth` are computed over loci with any hit - `called` or `divergent` - since `no_hit` loci have no depth measurement)
 - `blast_hits.tsv` - the raw `blastn` hit table (outfmt 6, with a column header), copied from the tmp directory so it stays reviewable after cleanup. `--assembly`/`--cds` runs only.
+
+### Merging profiles for profile_dists / GAS
+
+`core-typer merge` combines tall `allele_profile.csv` files from many samples
+into one wide, tab-separated sample x locus matrix - the input format for
+[profile_dists](https://github.com/phac-nml/profile_dists) and, via its
+distance matrix, [GAS](https://github.com/phac-nml/genomic_address_service):
+
+```
+core-typer merge sample1/allele_profile.csv sample2/allele_profile.csv -o merged.tsv
+# or, for many samples, list the files one per line:
+core-typer merge --input-list profiles.txt -o merged.tsv
+
+profile_dists -q merged.tsv -r merged.tsv -o dists -d hamming
+gas mcluster -i dists/results.text -o clusters -t 10,5,0
+```
+
+- Columns are the union of all loci across the inputs, in first-seen order (scheme order for core-typer output against one scheme). Inputs don't have to share a locus set - e.g. wgMLST/accessory loci, or profiles from different scheme versions - and a locus a sample has no row for is written as `-`, which profile_dists treats as missing.
+- `--loci <file>` (one locus per line) fixes the columns and their order instead - useful to keep query and reference matrices aligned, or to restrict to a core locus set. Listed loci found in no input are written as all `-`; unlisted loci are dropped.
+- Each sample must come from exactly one input file, with at most one row per locus; inputs are fully validated before anything is written. An input file may hold more than one sample (e.g. an already-concatenated tall file).
+- Output goes to stdout unless `-o` is given. Memory use is bounded by the largest single input file, not by the size of the merged matrix.
 
 ### Hash-based allele identifiers
 
