@@ -461,3 +461,131 @@ def test_write_allele_calls_includes_all_records(tmp_path):
     assert rows[1]["call_status"] == "no_hit"
     assert rows[1]["closest_allele_id"] == ""
     assert rows[1]["num_hits"] == "0"
+
+
+def test_hash_sequence_matches_locidex_normalization():
+    import hashlib
+    # locidex hashes str(seq).lower().replace('-', '')
+    expected = hashlib.md5("atgaaacgctaa".encode()).hexdigest()
+
+    assert allele_calling.hash_sequence("ATGAAACGCTAA") == expected
+    assert allele_calling.hash_sequence("atgaaacgctaa") == expected
+    assert allele_calling.hash_sequence("ATG-AAA-CGC-TAA\n") == expected
+
+
+def test_hash_sequence_known_locidex_db_value():
+    # SALM_1 allele 1 from the locidex wgMLST Salmonella db (locidex.txt):
+    # its dna_seq_hash column is b4274ef4437fc70e7f10ae7774848885
+    seq = ("ATGAACGAATTTAAGAGGTGTATACGCGTGTTCAGTCACTCTCCCTTTAAAGTCCGGTTAATGCTGCTCTCTATGTTGTG"
+           "CGATATGATCAACGGCAAACCGGAGCAGGATAACCCTTCCACGAAATAA")
+
+    assert allele_calling.hash_sequence(seq) == "b4274ef4437fc70e7f10ae7774848885"
+
+
+# ---- assembly-mode novel alleles
+
+def _rc(s):
+    return s.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+
+
+TEMPLATE = "ATGGCTGCAAAACGTGGCTAA"  # 21 bp, no internal stops
+NOVEL = "ATGGCTGCAAAGCGTGGCTAA"     # one SNP vs TEMPLATE
+
+
+def make_blast_call(qstart, qend, sstart, send, slen=21, query_identity=95.0, template_coverage=100.0,
+                    call_status="divergent", query_seqid="q1"):
+    return {
+        "locus_id": "locusA", "call_status": call_status, "allele_id": "-",
+        "query_seqid": query_seqid, "query_start": qstart, "query_end": qend,
+        "subject_start": sstart, "subject_end": send, "template_length": slen,
+        "query_identity": query_identity, "template_coverage": template_coverage,
+        "novel_allele_hash": None,
+    }
+
+
+def test_template_extent_on_query_plus_and_minus():
+    # template 1..21 aligned to query 11..31 -> no overhang
+    assert allele_calling.template_extent_on_query(make_blast_call(11, 31, 1, 21)) == (11, 31, False)
+    # only template 3..20 aligned at query 13..30 -> extend 2 left, 1 right
+    assert allele_calling.template_extent_on_query(make_blast_call(13, 30, 3, 20)) == (11, 31, False)
+    # minus strand: template 20..3 aligned to query 12..29 -> extend by (21-20)=1 left, (3-1)=2 right
+    assert allele_calling.template_extent_on_query(make_blast_call(12, 29, 20, 3)) == (11, 31, True)
+
+
+def test_observed_assembly_allele_from_query_cds():
+    query = "GGGGGGGGGG" + NOVEL + "CCCCC"
+    hit = make_blast_call(13, 30, 3, 20)  # partial alignment; ends recovered by projection
+
+    assert allele_calling.observed_assembly_allele(hit, query) == NOVEL
+
+
+def test_observed_assembly_allele_reverse_strand_query():
+    query = "GGGGG" + _rc(NOVEL) + "TTTTTTTTTT"
+    hit = make_blast_call(6, 26, 21, 1)
+
+    assert allele_calling.observed_assembly_allele(hit, query) == NOVEL
+
+
+def test_observed_assembly_allele_projects_past_cds_onto_contig():
+    # The predicted CDS starts 3 bp into the allele (different start call),
+    # so the template's first 3 bp are off the CDS but present on the contig.
+    contig = "AAAAAAAAAA" + NOVEL + "AAAAAAAAAA"
+    cds = NOVEL[3:]                  # contig positions 14..31
+    location = ("contig1", 14, 31, 1)
+    hit = make_blast_call(1, 18, 4, 21)
+
+    assert allele_calling.observed_assembly_allele(hit, cds) is None
+    assert allele_calling.observed_assembly_allele(hit, cds, location, contig) == NOVEL
+
+
+def test_observed_assembly_allele_minus_strand_cds_on_contig():
+    contig = "TTTTT" + _rc(NOVEL) + "TTTTT"   # allele on the contig's minus strand, positions 6..26
+    cds = NOVEL[:-3]                          # CDS on minus strand, missing the allele's last 3 bp
+    location = ("contig1", 9, 26, -1)
+    hit = make_blast_call(1, 18, 1, 18)
+
+    assert allele_calling.observed_assembly_allele(hit, cds, location, contig) == NOVEL
+
+
+def test_observed_assembly_allele_off_contig_end_is_none():
+    contig = NOVEL[2:]
+    location = ("contig1", 1, 19, 1)
+    hit = make_blast_call(1, 19, 3, 21)
+
+    assert allele_calling.observed_assembly_allele(hit, contig, location, contig) is None
+
+
+def test_count_internal_stops():
+    assert allele_calling.count_internal_stops("ATGGCTTAA") == 0     # terminal stop only
+    assert allele_calling.count_internal_stops("ATGTAAGCTTAA") == 1
+    assert allele_calling.count_internal_stops("atgtgagcttaa") == 1  # case-insensitive
+
+
+def test_extract_assembly_novel_alleles_hashes_observed_sequence():
+    query = "GGGGGGGGGG" + NOVEL + "CCCCC"
+    calls = [make_blast_call(13, 30, 3, 20)]
+
+    novel = allele_calling.extract_assembly_novel_alleles(calls, {"q1": query})
+
+    assert novel == [{"locus_id": "locusA", "hash": allele_calling.hash_sequence(NOVEL), "sequence": NOVEL}]
+    assert calls[0]["novel_allele_hash"] == allele_calling.hash_sequence(NOVEL)
+
+
+def test_extract_assembly_novel_alleles_filters():
+    query = "GGGGGGGGGG" + NOVEL + "CCCCC"
+    with_stop = "GGGGGGGGGG" + "ATGTAACGTAAAGCTGGCTAA" + "CCCCC"
+    with_n = "GGGGGGGGGG" + "ATGGCTGCAAANCGTGGCTAA" + "CCCCC"
+    calls = [
+        make_blast_call(11, 31, 1, 21, query_identity=79.0),           # too divergent
+        make_blast_call(11, 31, 1, 21, template_coverage=79.0),        # too little of the template
+        make_blast_call(11, 31, 1, 21, call_status="called"),          # already called
+        make_blast_call(11, 31, 1, 21, query_seqid="stop"),            # internal stop
+        make_blast_call(11, 31, 1, 21, query_seqid="amb"),             # ambiguous base
+        make_blast_call(11, 31, 1, 21, query_seqid="missing"),         # unknown query
+        make_blast_call(1, 21, 1, 21, query_seqid="q1") | {"query_start": 20, "query_end": 40},  # runs off the CDS
+    ]
+
+    novel = allele_calling.extract_assembly_novel_alleles(calls, {"q1": query, "stop": with_stop, "amb": with_n})
+
+    assert novel == []
+    assert all(call["novel_allele_hash"] is None for call in calls)

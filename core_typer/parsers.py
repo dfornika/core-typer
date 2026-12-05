@@ -34,15 +34,18 @@ def parse_template_name(template):
     return locus_id, allele_id, allele_hash
 
 
-def parse_kma_result(kma_result_file):
+def parse_kma_result(kma_result_file, template_parser=None):
     """
     Parse a kma result file into a dict of lists of dicts.
 
     :param kma_result_file: The path to the kma result file
     :type kma_result_file: str
+    :param template_parser: Maps a template name to (locus_id, allele_id, allele_hash); default parse_template_name. A locidex db passes its seq_id lookup (see scheme.Scheme.parse_template).
+    :type template_parser: callable | None
     :return: The kma results, indexed by locus_id. Keys of kma results are: locus_id, allele_id, allele_hash, score, template_length, template_identity, template_coverage, query_identity, query_coverage, depth, q_value, p_value
     :rtype: dict[str, list[dict]]
     """
+    template_parser = template_parser or parse_template_name
     kma_result_by_locus_id = {}
     int_fields = [
         "score",
@@ -76,7 +79,7 @@ def parse_kma_result(kma_result_file):
                         record[key] = None
                 else:
                     record[key] = v.strip()
-            locus_id, allele_id, allele_hash = parse_template_name(record["template"])
+            locus_id, allele_id, allele_hash = template_parser(record["template"])
             record["locus_id"] = locus_id
             record["allele_id"] = allele_id
             record["allele_hash"] = allele_hash
@@ -94,7 +97,7 @@ BLAST_OUTFMT_FIELDS = ["qseqid", "sseqid", "pident", "length", "qstart", "qend",
 BLAST_OUTFMT = "6 " + " ".join(BLAST_OUTFMT_FIELDS)
 
 
-def parse_blast_result(blast_result_file, min_overlap_fraction=0.5):
+def parse_blast_result(blast_result_file, min_overlap_fraction=0.5, template_parser=None):
     """
     Parse a blastn tabular output file (outfmt BLAST_OUTFMT) into a dict of
     lists of dicts, grouped by locus_id - the same shape parse_kma_result
@@ -117,9 +120,12 @@ def parse_blast_result(blast_result_file, min_overlap_fraction=0.5):
         fraction of the shorter hit's length are treated as the same
         genomic copy
     :type min_overlap_fraction: float
+    :param template_parser: Maps a subject id to (locus_id, allele_id, allele_hash); default parse_template_name
+    :type template_parser: callable | None
     :return: The blast results, indexed by locus_id
     :rtype: dict[str, list[dict]]
     """
+    template_parser = template_parser or parse_template_name
     raw_hits_by_locus_id = {}
     with open(blast_result_file, 'r') as f:
         reader = csv.DictReader(f, delimiter='\t', fieldnames=BLAST_OUTFMT_FIELDS)
@@ -128,7 +134,7 @@ def parse_blast_result(blast_result_file, min_overlap_fraction=0.5):
             # readability - blastn's own outfmt 6 has none); skip it.
             if row["qseqid"] == "qseqid":
                 continue
-            locus_id, allele_id, allele_hash = parse_template_name(row["sseqid"])
+            locus_id, allele_id, allele_hash = template_parser(row["sseqid"])
             slen = int(row["slen"])
             record = {
                 "template": row["sseqid"],
@@ -149,6 +155,8 @@ def parse_blast_result(blast_result_file, min_overlap_fraction=0.5):
                 "query_seqid": row["qseqid"],
                 "query_start": int(row["qstart"]),
                 "query_end": int(row["qend"]),
+                "subject_start": int(row["sstart"]),
+                "subject_end": int(row["send"]),
             }
             raw_hits_by_locus_id.setdefault(locus_id, []).append(record)
 

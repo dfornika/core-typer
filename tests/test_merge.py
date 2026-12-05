@@ -156,3 +156,17 @@ def test_cli_exits_nonzero_on_error(tmp_path):
 
     assert result.returncode == 1
     assert "duplicate" in result.stderr
+
+
+def test_cli_loci_file_header_line_skipped(tmp_path):
+    a = write_tall(tmp_path / "a.csv", [("s1", "L1", "h1"), ("s1", "L2", "h2")])
+    loci = tmp_path / "cgmlst.loci.txt"
+    loci.write_text("locus_name\nL2\n")  # locidex db cgmlst.loci.txt format
+    output = tmp_path / "merged.tsv"
+
+    subprocess.run(
+        [sys.executable, "-m", "core_typer", "merge", a, "--loci", str(loci), "-o", str(output)],
+        check=True, capture_output=True, text=True,
+    )
+
+    assert read_wide(output.read_text()) == [["sample_id", "L2"], ["s1", "h2"]]

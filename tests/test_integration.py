@@ -151,3 +151,26 @@ def test_hash_format_rejects_unhashed_scheme(tmp_path, synthetic_scheme_db):
 
     with pytest.raises(subprocess.CalledProcessError):
         _run_core_typer(r1, r2, scheme_db, str(tmp_path / "out"), str(tmp_path / "tmp"), allele_format="hash")
+
+
+def test_locidex_db_reads_builds_kma_index_and_calls_hashes(tmp_path):
+    from conftest import make_locidex_db
+    scheme_records, true_genome_sequence, true_profile = synthetic_scheme.generate_scheme(
+        num_loci=10, alleles_per_locus=3, locus_length=300, seed=42,
+    )
+    db = tmp_path / "locidex_db"
+    hashes = make_locidex_db(scheme_records, str(db), build_blast=False)
+    genome_fasta = tmp_path / "true_genome.fasta"
+    synthetic_scheme.write_fasta([("synthetic_genome", true_genome_sequence)], str(genome_fasta))
+    r1, r2 = simulate_reads.simulate(
+        genome_fasta=str(genome_fasta), outdir=str(tmp_path / "reads"),
+        depth=50, read_length=125, error_rate=0.0, mutation_rate=0.0, seed=42,
+    )
+
+    outdir = tmp_path / "out"
+    _run_core_typer(r1, r2, str(db), str(outdir), str(tmp_path / "tmp"), allele_format="hash")
+
+    expected = {locus_id: hashes[(locus_id, allele_id)] for locus_id, allele_id in true_profile.items()}
+    assert _read_profile(str(outdir)) == expected
+    # the kma index is cached inside the db for later runs
+    assert (db / "kma" / "nucleotide.comp.b").stat().st_size > 0

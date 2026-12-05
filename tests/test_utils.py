@@ -22,7 +22,7 @@ def scheme_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(utils.shutil, 'which', lambda name: f'/usr/bin/{name}')
     prefix = tmp_path / "scheme"
     (tmp_path / "scheme.name").write_text("")
-    (tmp_path / "scheme.comp.b").write_text("")
+    (tmp_path / "scheme.comp.b").write_text("x")
     return str(prefix)
 
 
@@ -215,3 +215,73 @@ def test_derive_sample_id_prefers_explicit_sample_id():
     args = make_args(R1="/data/SAMN1_R1.fastq.gz", R2="x", sample_id="my-sample")
 
     assert utils.derive_sample_id(args) == "my-sample"
+
+
+def test_validate_args_rejects_truncated_kma_index(scheme_prefix, tmp_path):
+    r1 = tmp_path / "r1.fastq"; r1.write_text("")
+    r2 = tmp_path / "r2.fastq"; r2.write_text("")
+    (tmp_path / "scheme.name").write_text("locusA_1\n")
+    (tmp_path / "scheme.comp.b").write_text("")  # OOM-killed kma_index leaves this 0-byte
+    args = make_args(R1=str(r1), R2=str(r2), scheme=scheme_prefix, outdir=str(tmp_path))
+
+    with pytest.raises(SystemExit):
+        utils.validate_args(args, DummyParser())
+
+
+def test_validate_args_accepts_locidex_db_for_cds(tmp_path, monkeypatch):
+    from conftest import make_locidex_db
+    monkeypatch.setattr(utils.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    db = tmp_path / "db"
+    make_locidex_db([("locusA_1", "ACGT")], str(db), build_blast=False)
+    (db / "blast" / "nucleotide" / "nucleotide.nin").write_text("")
+    (db / "blast" / "nucleotide" / "nucleotide.nsq").write_text("")
+    cds = tmp_path / "cds.fasta"; cds.write_text("")
+    # hash format is the default and needs no prefix-scheme hash check for a locidex db
+    args = make_args(cds=str(cds), scheme=str(db), outdir=str(tmp_path), allele_format='hash')
+
+    assert utils.validate_args(args, DummyParser()) is args
+
+
+def test_validate_args_rejects_locidex_db_without_blast_db(tmp_path, monkeypatch):
+    from conftest import make_locidex_db
+    monkeypatch.setattr(utils.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    db = tmp_path / "db"
+    make_locidex_db([("locusA_1", "ACGT")], str(db), build_blast=False)
+    cds = tmp_path / "cds.fasta"; cds.write_text("")
+    args = make_args(cds=str(cds), scheme=str(db), outdir=str(tmp_path))
+
+    with pytest.raises(SystemExit):
+        utils.validate_args(args, DummyParser())
+
+
+def test_validate_args_accepts_unindexed_locidex_db_for_reads(tmp_path, monkeypatch):
+    from conftest import make_locidex_db
+    monkeypatch.setattr(utils.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    db = tmp_path / "db"
+    make_locidex_db([("locusA_1", "ACGT")], str(db), build_blast=False)
+    r1 = tmp_path / "r1.fastq"; r1.write_text("")
+    r2 = tmp_path / "r2.fastq"; r2.write_text("")
+    # no kma index yet: it's built on first use, so validation only needs kma_index + the FASTA
+    args = make_args(R1=str(r1), R2=str(r2), scheme=str(db), outdir=str(tmp_path), allele_format='hash')
+
+    assert utils.validate_args(args, DummyParser()) is args
+
+
+def test_check_blast_db_version_support(tmp_path, monkeypatch):
+    prefix = str(tmp_path / "nucleotide")
+    (tmp_path / "nucleotide.nin").write_text("")
+
+    # v4 db: no check needed
+    monkeypatch.setattr(utils, 'get_blastn_version', lambda: (2, 5, 0))
+    assert utils.check_blast_db_version_support(prefix) is None
+
+    # v5 db with an old blastn: error
+    (tmp_path / "nucleotide.ndb").write_text("")
+    message = utils.check_blast_db_version_support(prefix)
+    assert message is not None and "2.5.0" in message
+
+    # v5 db with a new enough blastn, or an unknown version: fine
+    monkeypatch.setattr(utils, 'get_blastn_version', lambda: (2, 17, 0))
+    assert utils.check_blast_db_version_support(prefix) is None
+    monkeypatch.setattr(utils, 'get_blastn_version', lambda: None)
+    assert utils.check_blast_db_version_support(prefix) is None
