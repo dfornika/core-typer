@@ -169,3 +169,47 @@ def test_locidex_db_cds_profile(tmp_path):
     outdir_id = tmp_path / "out_id"
     _run_core_typer(str(genome_fasta), str(db), str(outdir_id), str(tmp_path / "tmp"), allele_format="id")
     assert _read_profile(str(outdir_id)) == true_profile
+
+
+def _stop_free_orf(rng, num_codons):
+    import itertools
+    sense = ["".join(c) for c in itertools.product("ACGT", repeat=3) if "".join(c) not in ("TAA", "TAG", "TGA")]
+    return "ATG" + "".join(rng.choice(sense) for _ in range(num_codons)) + "TAA"
+
+
+def test_cds_novel_allele_gets_observed_sequence_hash(tmp_path):
+    import random
+    from core_typer.allele_calling import hash_sequence
+
+    rng = random.Random(7)
+    loci = {f"locus{i}": _stop_free_orf(rng, 100) for i in range(3)}
+    # sample carries locus1 with two SNPs (a sense->sense change at codons 10 and 50)
+    observed = dict(loci)
+    s = list(loci["locus1"])
+    for codon_index in (10, 50):
+        pos = 3 * codon_index + 2
+        for base in "ACGT":
+            codon = "".join(s[pos - 2:pos]) + base
+            if base != s[pos] and codon not in ("TAA", "TAG", "TGA"):
+                s[pos] = base
+                break
+    observed["locus1"] = "".join(s)
+    assert observed["locus1"] != loci["locus1"]
+
+    scheme_dir = tmp_path / "scheme"
+    scheme_dir.mkdir()
+    records = [(f"{locus}_1_{hash_sequence(seq)}", seq) for locus, seq in loci.items()]
+    synthetic_scheme.write_fasta(records, str(scheme_dir / "scheme_db.fasta"))
+    subprocess.run(["makeblastdb", "-in", str(scheme_dir / "scheme_db.fasta"), "-dbtype", "nucl",
+                    "-out", str(scheme_dir / "scheme_db")], check=True, capture_output=True, text=True)
+    cds = tmp_path / "cds.fasta"
+    synthetic_scheme.write_fasta([(f"cds_{locus}", seq) for locus, seq in observed.items()], str(cds))
+
+    outdir = tmp_path / "out"
+    _run_core_typer(str(cds), str(scheme_dir / "scheme_db"), str(outdir), str(tmp_path / "tmp"), allele_format="hash")
+
+    profile = _read_profile(str(outdir))
+    assert profile["locus0"] == hash_sequence(loci["locus0"])
+    assert profile["locus1"] == hash_sequence(observed["locus1"])  # novel: the sample's own sequence
+    fsa = (outdir / "novel_alleles.fsa").read_text()
+    assert f"novel_allele_hash={hash_sequence(observed['locus1'])}" in fsa

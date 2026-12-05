@@ -102,10 +102,6 @@ def main():
         logging.info(f"Writing blast hits: {blast_hits_file}")
         shutil.copyfile(blast_result_file, blast_hits_file)
         locus_ids = scheme.locus_ids(is_blast=True)
-        # Novel-allele extraction from an assembly hit's own matched region
-        # isn't implemented yet - only reads-derived (kma -ef) consensus is
-        # currently supported.
-        consensus_by_template = {}
     else:
         kma_result_file = os.path.join(analysis_tmpdir, "kma-out.res")
         logging.debug(f"Parsing kma result file: {kma_result_file}")
@@ -124,7 +120,20 @@ def main():
         min_coverage=args.min_coverage,
     )
 
-    novel_alleles = allele_calling.extract_novel_alleles(allele_calls, consensus_by_template)
+    if is_blast:
+        # The sample's own sequence at each divergent locus comes from the
+        # assembly (or supplied CDS) itself.
+        query_sequences = dict(annotation.read_fasta(query_cds_file))
+        if args.assembly:
+            cds_locations = annotation.parse_cds_locations(query_cds_file)
+            contig_sequences = dict(annotation.read_fasta(args.assembly))
+        else:
+            cds_locations, contig_sequences = None, None
+        novel_alleles = allele_calling.extract_assembly_novel_alleles(
+            allele_calls, query_sequences, cds_locations=cds_locations, contig_sequences=contig_sequences,
+        )
+    else:
+        novel_alleles = allele_calling.extract_novel_alleles(allele_calls, consensus_by_template)
     novel_alleles_file = os.path.join(args.outdir, "novel_alleles.fsa")
     logging.info(f"Writing {len(novel_alleles)} candidate novel allele(s): {novel_alleles_file}")
     allele_calling.write_novel_alleles(novel_alleles, novel_alleles_file)

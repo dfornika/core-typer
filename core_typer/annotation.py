@@ -78,3 +78,33 @@ def extract_cds(assembly_path, output_cds_path):
             num_cds += len(genes)
 
     return num_cds
+
+
+def parse_cds_locations(cds_path):
+    """
+    Map each CDS record id to its location on the assembly, from the
+    pyrodigal/prodigal FASTA headers extract_cds writes:
+    ">{contig}_{n} # {start} # {end} # {strand} # ...". Records whose headers
+    aren't in that form (e.g. user-supplied --cds files) are left out.
+
+    :param cds_path: CDS FASTA path
+    :type cds_path: str
+    :return: record id -> (contig_id, start, end, strand), 1-based inclusive, strand 1 or -1
+    :rtype: dict[str, tuple[str, int, int, int]]
+    """
+    locations = {}
+    with open(cds_path) as f:
+        for line in f:
+            if not line.startswith('>'):
+                continue
+            parts = line[1:].rstrip('\n').split(' # ')
+            if len(parts) < 4 or '_' not in parts[0]:
+                continue
+            try:
+                start, end, strand = int(parts[1]), int(parts[2]), int(parts[3])
+            except ValueError:
+                continue
+            if strand not in (1, -1):
+                continue
+            locations[parts[0]] = (parts[0].rsplit('_', 1)[0], start, end, strand)
+    return locations

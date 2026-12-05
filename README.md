@@ -112,9 +112,9 @@ exact matches to a catalogued allele, for reasons that weren't resolved by
 relaxing kma's `-p` or `-mrs`. `blastn` found every exact match reliably in
 the same tests, so assembly/CDS input goes through `blastn` instead of `kma`.
 
-Two known differences from `--R1`/`--R2` mode:
+Differences from `--R1`/`--R2` mode:
 - `depth` is always blank - there's no read-depth concept for an already-assembled contig.
-- `novel_allele_hash`/`novel_alleles.fsa` extraction isn't implemented yet for assembly/CDS input (it relies on kma's `-ef` consensus output, which has no `blastn` equivalent) - these are always blank/empty for `--assembly`/`--cds` runs.
+- Novel alleles (`novel_allele_hash`/`novel_alleles.fsa`) come from the sample's own sequence rather than a kma consensus. For a `divergent` locus, core-typer takes the region the best-matching catalogued allele spans, extending the alignment out to the allele's ends, the same way locidex's default (`raw`) extraction delimits a locus. For `--assembly` input that region is cut from the **contig**, using the pyrodigal CDS's position, so an allele whose ends fall outside the predicted CDS (e.g. a different start-codon call) is still recovered whole. For `--cds` input it is cut from the supplied CDS. A hash is only produced when the hit has >= 80% identity and covers >= 80% of the allele (locidex's default thresholds), the region lies within the contig/CDS, and the sequence has no ambiguous bases and no internal stop codons.
 
 `possible_multicopy_loci.csv`/`num_hits` still work for assembly/CDS input:
 `blastn`, unlike kma's competitive read mapping, reports every hit above its
@@ -154,10 +154,10 @@ matches CGE cgMLSTFinder's approach.
   - `call_status`: `called` (best hit met `--min-identity`/`--min-coverage`), `divergent` (a hit was found but didn't meet the thresholds), or `no_hit` (no reads mapped to this locus at all)
   - `allele_id`: the called allele id, or `-` if not `called`
   - `closest_allele_id` / `closest_allele_hash`: the allele id (and, for hash-prepared schemes, md5 hash - see below) of the best-scoring hit regardless of call_status - for `divergent` loci this is the nearest known allele; blank for `no_hit`
-  - `novel_allele_hash`: for a `divergent` locus with full template coverage and a clean (unambiguous) consensus, the md5 hash of the sample's own observed sequence at that locus - a candidate for submission as a genuinely new allele. Also written out as FASTA in `novel_alleles.fsa`. Blank otherwise.
+  - `novel_allele_hash`: for a `divergent` locus, the md5 hash of the sample's own observed sequence at that locus - a candidate new allele. Also written out as FASTA in `novel_alleles.fsa`. Blank otherwise. For reads it requires full template coverage and a clean (unambiguous) kma consensus; for assembly/CDS input see "Assembly / CDS input" above.
   - `query_identity`, `template_identity`, `template_coverage`, `depth`, `score`, `template_length`: from the best-scoring hit; blank for `no_hit`
   - `num_hits`: total number of candidate templates found for this locus (usually 1). Only the single best-scoring hit is ever called - a value `> 1` means more than one candidate was found and the others were discarded; see `possible_multicopy_loci.csv`.
-- `novel_alleles.fsa` - FASTA of the observed consensus sequence for each `divergent`+full-coverage+clean locus, headers carrying the locus id and its `novel_allele_hash`. Empty if there are none. Reads input only (see "Assembly / CDS input" above).
+- `novel_alleles.fsa` - FASTA of the observed sequence for each locus with a `novel_allele_hash`, headers carrying the locus id and the hash. Empty if there are none.
 - `possible_multicopy_loci.csv` - one row per candidate hit, for any locus with more than one *substantial* hit. A genuine second gene copy can result in more than one hit being found for a locus instead of it being silently merged into the first - this is evidence of a *possible* duplication/multi-copy locus, not confirmation (core-typer doesn't yet combine or otherwise specially handle multi-copy loci - it still just calls the single best hit in `allele_calls.csv`). Empty if there's no such evidence.
   - For **read input**, secondary hits are filtered by depth: at high coverage a few stray reads map to other near-identical alleles of the same single-copy locus, and kma reports each as a shallow separate hit. A secondary hit only counts when its depth is at least `--multicopy-depth-ratio` (default 0.15) of the locus's best-hit depth, so a locus is flagged only when a second copy draws comparable coverage. Without this filter the report is dominated by shallow noise (e.g. thousands of loci flagged at 100x depth vs. a few dozen genuine candidates).
   - For **assembly/CDS input** there is no depth; hits are already deduplicated to distinct genomic regions, so any locus with more than one hit is reported.

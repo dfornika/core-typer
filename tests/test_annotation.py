@@ -49,3 +49,18 @@ def test_extract_cds_writes_genes(tmp_path):
     assert num_cds >= 1
     # CDS records are named after the source contig.
     assert all(rid.startswith("contig1") for rid, _ in records)
+
+
+def test_parse_cds_locations(tmp_path):
+    from core_typer import annotation
+    cds = tmp_path / "cds.fasta"
+    cds.write_text(
+        ">contig_1.1_1 # 2 # 310 # 1 # ID=1_1;partial=10\nATG\n"
+        ">contig_1.1_2 # 400 # 900 # -1 # ID=1_2;partial=00\nATG\n"
+        ">lcl|user_supplied_cds [locus_tag=X]\nATG\n"
+    )
+
+    assert annotation.parse_cds_locations(str(cds)) == {
+        "contig_1.1_1": ("contig_1.1", 2, 310, 1),
+        "contig_1.1_2": ("contig_1.1", 400, 900, -1),
+    }

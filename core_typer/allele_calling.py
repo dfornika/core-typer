@@ -286,6 +286,139 @@ def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.
     return novel_alleles
 
 
+ASSEMBLY_NOVEL_MIN_IDENTITY = 80.0
+ASSEMBLY_NOVEL_MIN_COVERAGE = 80.0
+
+_DNA_COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+_STOP_CODONS = {"TAA", "TAG", "TGA"}
+
+
+def reverse_complement(sequence):
+    return sequence.translate(_DNA_COMPLEMENT)[::-1]
+
+
+def count_internal_stops(sequence):
+    """Stop codons (bacterial table 11: TAA/TAG/TGA) in frame 1, excluding the final codon."""
+    sequence = sequence.upper()
+    codons = [sequence[i:i + 3] for i in range(0, len(sequence) - 2, 3)]
+    return sum(codon in _STOP_CODONS for codon in codons[:-1])
+
+
+def template_extent_on_query(hit):
+    """
+    The query coordinates the matched template would span if the alignment
+    were extended to cover the whole template: the hit's query range pushed
+    out by the template's unaligned overhangs at each end. This is how
+    locidex's "raw" extraction delimits a locus on the assembly.
+
+    :param hit: A blast record (from parsers.parse_blast_result)
+    :type hit: dict
+    :return: (start, end, template_reversed) - 1-based inclusive query
+        coordinates (may fall outside the query), and whether the template
+        aligns to the query's reverse strand
+    :rtype: tuple[int, int, bool]
+    """
+    qstart, qend = hit["query_start"], hit["query_end"]
+    sstart, send, slen = hit["subject_start"], hit["subject_end"], hit["template_length"]
+    if sstart <= send:
+        return qstart - (sstart - 1), qend + (slen - send), False
+    return qstart - (slen - sstart), qend + (send - 1), True
+
+
+def observed_assembly_allele(hit, query_sequence, location=None, contig_sequence=None):
+    """
+    The sample's own sequence for a blast hit's locus, in the template's
+    orientation: the region the full template spans (template_extent_on_query).
+
+    When the query CDS's location on its contig is known (assembly input,
+    via pyrodigal), the region is cut from the contig - so an allele whose
+    ends run past the predicted CDS (e.g. a different start codon call) is
+    still recovered whole, matching locidex. Otherwise (user-supplied CDS)
+    it's cut from the query CDS itself.
+
+    :return: The observed sequence, or None if the region runs off the end of the contig/CDS
+    :rtype: str | None
+    """
+    start, end, template_reversed = template_extent_on_query(hit)
+    if location is not None and contig_sequence is not None:
+        _contig_id, cds_start, cds_end, strand = location
+        if strand == 1:
+            lo, hi, region_reversed = cds_start + start - 1, cds_start + end - 1, False
+        else:
+            lo, hi, region_reversed = cds_end - end + 1, cds_end - start + 1, True
+        source = contig_sequence
+    else:
+        lo, hi, region_reversed = start, end, False
+        source = query_sequence
+    if lo < 1 or hi > len(source):
+        return None
+    sequence = source[lo - 1:hi]
+    if region_reversed != template_reversed:
+        sequence = reverse_complement(sequence)
+    return sequence
+
+
+def extract_assembly_novel_alleles(allele_calls, query_sequences, cds_locations=None, contig_sequences=None,
+                                   min_identity=ASSEMBLY_NOVEL_MIN_IDENTITY, min_coverage=ASSEMBLY_NOVEL_MIN_COVERAGE):
+    """
+    The assembly/CDS-input counterpart of extract_novel_alleles: for each
+    "divergent" locus, take the sample's own sequence at that locus
+    (observed_assembly_allele) and hash it, as locidex does.
+
+    A hash is only produced when the best hit is a credible match to the
+    locus and the observed sequence is a plausible allele - the same filters
+    locidex applies by default (its per-locus db thresholds are 80/80, and
+    locidex-nf reports with max_stop 0 / max_ambig 0):
+      - query_identity >= min_identity and template_coverage >= min_coverage
+      - the region lies within the contig/CDS
+      - no ambiguous bases, and no internal stop codons
+
+    Mutates each qualifying allele_call in place, setting novel_allele_hash.
+
+    :param allele_calls: One allele call record per locus (from build_complete_allele_calls over blast hits)
+    :type allele_calls: list[dict]
+    :param query_sequences: Query CDS sequences, by record id
+    :type query_sequences: dict[str, str]
+    :param cds_locations: CDS record id -> (contig_id, start, end, strand) (annotation.parse_cds_locations); optional
+    :type cds_locations: dict | None
+    :param contig_sequences: Assembly contig sequences, by contig id; optional
+    :type contig_sequences: dict[str, str] | None
+    :return: One record per novel-allele candidate found (same shape as extract_novel_alleles)
+    :rtype: list[dict]
+    """
+    cds_locations = cds_locations or {}
+    contig_sequences = contig_sequences or {}
+    novel_alleles = []
+    for allele_call in allele_calls:
+        if allele_call["call_status"] != "divergent":
+            continue
+        if allele_call.get("query_identity") is None or allele_call["query_identity"] < min_identity:
+            continue
+        if allele_call.get("template_coverage") is None or allele_call["template_coverage"] < min_coverage:
+            continue
+        query_sequence = query_sequences.get(allele_call.get("query_seqid"))
+        if query_sequence is None:
+            continue
+        location = cds_locations.get(allele_call["query_seqid"])
+        contig_sequence = contig_sequences.get(location[0]) if location else None
+        sequence = observed_assembly_allele(allele_call, query_sequence, location, contig_sequence)
+        if sequence is None:
+            continue
+        sequence = sequence.upper()
+        if not is_clean_sequence(sequence) or count_internal_stops(sequence) > 0:
+            continue
+
+        novel_allele_hash = hash_sequence(sequence)
+        allele_call["novel_allele_hash"] = novel_allele_hash
+        novel_alleles.append({
+            "locus_id": allele_call["locus_id"],
+            "hash": novel_allele_hash,
+            "sequence": sequence,
+        })
+
+    return novel_alleles
+
+
 def write_novel_alleles(novel_alleles, novel_alleles_path):
     """
     Write candidate novel allele sequences to a FASTA file, one entry per

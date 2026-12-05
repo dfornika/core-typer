@@ -155,6 +155,8 @@ def parse_blast_result(blast_result_file, min_overlap_fraction=0.5, template_par
                 "query_seqid": row["qseqid"],
                 "query_start": int(row["qstart"]),
                 "query_end": int(row["qend"]),
+                "subject_start": int(row["sstart"]),
+                "subject_end": int(row["send"]),
             }
             raw_hits_by_locus_id.setdefault(locus_id, []).append(record)
 
