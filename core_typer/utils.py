@@ -71,6 +71,9 @@ def validate_args(args, parser):
                     f"{args.scheme}.nin/.nsq, a {args.scheme}.nal alias, or {args.scheme}.NN.nin "
                     f"volumes). Run makeblastdb -in <scheme.fasta> -dbtype nucl -out {args.scheme}"
                 )
+        blast_version_error = check_blast_db_version_support(blast_prefix)
+        if blast_version_error:
+            errors.append(blast_version_error)
         if not os.path.isfile(f"{blast_prefix}.fasta"):
             if is_locidex:
                 errors.append(f"locidex db {args.scheme} is missing its nucleotide FASTA: {blast_prefix}.fasta")
@@ -122,6 +125,41 @@ def validate_args(args, parser):
         sys.exit(1)
 
     return args
+
+
+BLAST_DB_V5_MIN_VERSION = (2, 10)
+
+
+def get_blastn_version():
+    """(major, minor, patch) of blastn on PATH, or None if it can't be determined."""
+    try:
+        result = subprocess.run(['blastn', '-version'], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.search(r'blastn:\s*(\d+)\.(\d+)\.(\d+)', result.stdout)
+    return tuple(int(x) for x in match.groups()) if match else None
+
+
+def check_blast_db_version_support(blast_prefix):
+    """
+    An error message if the blast db at blast_prefix is in BLAST db format v5
+    (marked by a <prefix>.ndb / .njs file; makeblastdb >= 2.10 writes v5 by
+    default, so every current locidex db is v5) but blastn on PATH is too old
+    to read it - which otherwise fails mid-run with "Not a valid version 4
+    database". None if there's no problem (or the version can't be checked).
+    """
+    is_v5 = any(os.path.isfile(f"{blast_prefix}{ext}") for ext in ('.ndb', '.njs'))
+    if not is_v5:
+        return None
+    version = get_blastn_version()
+    if version is None or version[:2] >= BLAST_DB_V5_MIN_VERSION:
+        return None
+    found = '.'.join(str(x) for x in version)
+    needed = '.'.join(str(x) for x in BLAST_DB_V5_MIN_VERSION)
+    return (
+        f"The blast db at {blast_prefix} is in BLAST db format v5, which needs blastn >= {needed}, "
+        f"but blastn on PATH is {found}. Upgrade blast (e.g. conda install -c bioconda 'blast>={needed}')."
+    )
 
 
 _SEQ_EXTENSIONS = ('.fastq', '.fq', '.fasta', '.fa', '.fna', '.ffn', '.fas')

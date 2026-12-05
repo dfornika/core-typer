@@ -16,7 +16,7 @@ and the per-CDS assembly approach mirrors [locidex](https://github.com/phac-nml/
 - Python >= 3.9
 - `pyrodigal` (installed automatically as a pip dependency) - used to extract CDS for `--assembly` input
 - For read input (`--R1`/`--R2`): [kma](https://bitbucket.org/genomicepidemiology/kma) on `PATH` (not a Python/pip dependency - install separately, e.g. `conda install -c bioconda kma`), and a cgMLST scheme indexed with `kma_index` (produces `<scheme>.name`, `<scheme>.comp.b`, etc.)
-- For assembly/CDS input (`--assembly`/`--cds`): NCBI `blastn`/`makeblastdb` on `PATH` (e.g. `conda install -c bioconda blast`), and a scheme indexed with `makeblastdb -dbtype nucl` (produces `<scheme>.nin`, `<scheme>.nsq`, etc.; large schemes are split into volumes - `<scheme>.00.nin`, ..., plus a `<scheme>.nal` alias - which is fully supported) - see "Assembly / CDS input" below for an important naming requirement
+- For assembly/CDS input (`--assembly`/`--cds`): NCBI `blastn`/`makeblastdb` on `PATH` (e.g. `conda install -c bioconda blast`; blast+ >= 2.10 is needed for BLAST db format v5, which current `makeblastdb` writes by default and every current locidex db uses - core-typer checks this before running), and a scheme indexed with `makeblastdb -dbtype nucl` (produces `<scheme>.nin`, `<scheme>.nsq`, etc.; large schemes are split into volumes - `<scheme>.00.nin`, ..., plus a `<scheme>.nal` alias - which is fully supported) - see "Assembly / CDS input" below for an important naming requirement
 - The two indexes can coexist under the same `--scheme` prefix if you want to support both input modes against one scheme
 - Alternatively, `--scheme` can point at a [locidex](https://github.com/phac-nml/locidex) database directory - see "Using a locidex database" below
 

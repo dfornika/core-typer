@@ -265,3 +265,23 @@ def test_validate_args_accepts_unindexed_locidex_db_for_reads(tmp_path, monkeypa
     args = make_args(R1=str(r1), R2=str(r2), scheme=str(db), outdir=str(tmp_path), allele_format='hash')
 
     assert utils.validate_args(args, DummyParser()) is args
+
+
+def test_check_blast_db_version_support(tmp_path, monkeypatch):
+    prefix = str(tmp_path / "nucleotide")
+    (tmp_path / "nucleotide.nin").write_text("")
+
+    # v4 db: no check needed
+    monkeypatch.setattr(utils, 'get_blastn_version', lambda: (2, 5, 0))
+    assert utils.check_blast_db_version_support(prefix) is None
+
+    # v5 db with an old blastn: error
+    (tmp_path / "nucleotide.ndb").write_text("")
+    message = utils.check_blast_db_version_support(prefix)
+    assert message is not None and "2.5.0" in message
+
+    # v5 db with a new enough blastn, or an unknown version: fine
+    monkeypatch.setattr(utils, 'get_blastn_version', lambda: (2, 17, 0))
+    assert utils.check_blast_db_version_support(prefix) is None
+    monkeypatch.setattr(utils, 'get_blastn_version', lambda: None)
+    assert utils.check_blast_db_version_support(prefix) is None
