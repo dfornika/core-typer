@@ -3,9 +3,12 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+
+from . import parsers
 
 def validate_args(args, parser):
     """
@@ -74,12 +77,54 @@ def validate_args(args, parser):
             if not os.path.isfile(scheme_file):
                 errors.append(f"Missing expected kma-indexed scheme file: {scheme_file}")
 
+    # A hash-based profile needs allele hashes in the scheme's template names.
+    # Check up front (only once the scheme files are known to exist) rather
+    # than discovering it after a long alignment.
+    if not errors and getattr(args, 'allele_format', 'hash') == 'hash':
+        if has_blast_input:
+            names_path, is_fasta = f"{args.scheme}.fasta", True
+        else:
+            names_path, is_fasta = f"{args.scheme}.name", False
+        if not parsers.scheme_has_allele_hashes(names_path, is_fasta=is_fasta):
+            errors.append(
+                f"Scheme {args.scheme} has no allele hashes in its template names, which the default "
+                f"hash-based profile (--allele-format hash) requires. Re-prepare the scheme with "
+                f"scripts/prepare_cgmlst_scheme.py, or run with --allele-format id."
+            )
+
     if errors:
         for error in errors:
             logging.error(error)
         sys.exit(1)
 
     return args
+
+
+_SEQ_EXTENSIONS = ('.fastq', '.fq', '.fasta', '.fa', '.fna', '.ffn', '.fas')
+_READ1_SUFFIX_RE = re.compile(r'([._-]R?1)(_001)?$')
+
+
+def derive_sample_id(args):
+    """
+    The sample id written on every allele profile row: --sample-id if given,
+    otherwise derived from the input file name (R1 for reads, else the
+    assembly/CDS file) with compression and sequence-file extensions removed,
+    and for R1 a trailing read-1 marker (_R1, _R1_001, _1, ...) removed too.
+    """
+    if getattr(args, 'sample_id', None):
+        return args.sample_id
+
+    path = args.R1 or args.assembly or args.cds
+    name = os.path.basename(path)
+    if name.endswith('.gz'):
+        name = name[:-3]
+    for ext in _SEQ_EXTENSIONS:
+        if name.endswith(ext):
+            name = name[:-len(ext)]
+            break
+    if args.R1:
+        name = _READ1_SUFFIX_RE.sub('', name) or name
+    return name
 
 
 def run_command(command):

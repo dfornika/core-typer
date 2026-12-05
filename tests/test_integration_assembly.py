@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _run_core_typer(cds, scheme_db, outdir, tmpdir, min_identity=100.0, min_coverage=100.0):
+def _run_core_typer(cds, scheme_db, outdir, tmpdir, min_identity=100.0, min_coverage=100.0, allele_format="id", sample_id=None):
     subprocess.run(
         [
             sys.executable, "-m", "core_typer",
@@ -38,15 +38,27 @@ def _run_core_typer(cds, scheme_db, outdir, tmpdir, min_identity=100.0, min_cove
             "--min-identity", str(min_identity),
             "--min-coverage", str(min_coverage),
             "--no-cleanup",
-        ],
+            "--allele-format", allele_format,
+        ] + (["--sample-id", sample_id] if sample_id else []),
         check=True, capture_output=True, text=True,
     )
 
 
 def _read_profile(outdir):
     with open(os.path.join(outdir, "allele_profile.csv")) as f:
-        rows = list(csv.reader(f))
-    return dict(zip(rows[0], rows[1]))
+        rows = list(csv.DictReader(f))
+    return {row["locus_id"]: row["allele"] for row in rows}
+
+
+def _read_profile_sample_ids(outdir):
+    with open(os.path.join(outdir, "allele_profile.csv")) as f:
+        return {row["sample_id"] for row in csv.DictReader(f)}
+
+
+def _hash_scheme_records(scheme_records):
+    """Rewrite "<locus>_<allele>" headers to the hash-prepared "<locus>_<allele>_<md5>" form."""
+    from core_typer.allele_calling import hash_sequence
+    return [(f"{header}_{hash_sequence(seq)}", seq) for header, seq in scheme_records]
 
 
 @pytest.fixture
@@ -104,3 +116,34 @@ def test_assembly_persists_blast_hits_with_header(tmp_path, synthetic_scheme_bla
     lines = blast_hits.read_text().splitlines()
     assert lines[0] == "\t".join(parsers.BLAST_OUTFMT_FIELDS)
     assert len(lines) > 1
+
+
+def test_hash_profile_with_hash_prepared_scheme(tmp_path):
+    scheme_records, true_genome_sequence, true_profile = synthetic_scheme.generate_scheme(
+        num_loci=10, alleles_per_locus=3, locus_length=300, seed=42,
+    )
+    hashed_records = _hash_scheme_records(scheme_records)
+    scheme_dir = tmp_path / "scheme"
+    scheme_dir.mkdir()
+    scheme_fasta = scheme_dir / "scheme_db.fasta"
+    genome_fasta = scheme_dir / "true_genome.fasta"
+    synthetic_scheme.write_fasta(hashed_records, str(scheme_fasta))
+    synthetic_scheme.write_fasta([("synthetic_genome", true_genome_sequence)], str(genome_fasta))
+    scheme_db = str(scheme_dir / "scheme_db")
+    subprocess.run(
+        ["makeblastdb", "-in", str(scheme_fasta), "-dbtype", "nucl", "-out", scheme_db],
+        check=True, capture_output=True, text=True,
+    )
+
+    outdir = tmp_path / "out"
+    _run_core_typer(str(genome_fasta), scheme_db, str(outdir), str(tmp_path / "tmp"), allele_format="hash")
+
+    hash_by_locus_allele = {}
+    for header, _seq in hashed_records:
+        locus_id, allele_id, allele_hash = header.rsplit("_", 2)
+        hash_by_locus_allele[(locus_id, allele_id)] = allele_hash
+    expected = {locus_id: hash_by_locus_allele[(locus_id, allele_id)] for locus_id, allele_id in true_profile.items()}
+
+    assert _read_profile(str(outdir)) == expected
+    # sample id defaults to the input file name without its extension
+    assert _read_profile_sample_ids(str(outdir)) == {"true_genome"}

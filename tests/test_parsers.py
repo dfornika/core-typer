@@ -176,3 +176,30 @@ def test_parse_allele_calls_treats_blank_numeric_fields_as_none(tmp_path):
     assert rows[1]["score"] is None
     assert rows[1]["depth"] is None
     assert rows[1]["template_length"] is None
+
+
+def test_scheme_has_allele_hashes_kma_names(tmp_path):
+    hashed = tmp_path / "hashed.name"
+    hashed.write_text("locusA_1_5d41402abc4b2a76b9719d911017c592\nlocusA_2_7d793037a0760186574b0282f2f435e7\n")
+    plain = tmp_path / "plain.name"
+    plain.write_text("locusA_1\nlocusA_2\n")
+
+    assert parsers.scheme_has_allele_hashes(str(hashed)) is True
+    assert parsers.scheme_has_allele_hashes(str(plain)) is False
+
+
+def test_scheme_has_allele_hashes_fasta(tmp_path):
+    hashed = tmp_path / "hashed.fasta"
+    hashed.write_text(">locusA_1_5d41402abc4b2a76b9719d911017c592\nACGT\n")
+    plain = tmp_path / "plain.fasta"
+    plain.write_text(">locusA_1\nACGT\n")
+
+    assert parsers.scheme_has_allele_hashes(str(hashed), is_fasta=True) is True
+    assert parsers.scheme_has_allele_hashes(str(plain), is_fasta=True) is False
+
+
+def test_scheme_has_allele_hashes_empty_file(tmp_path):
+    empty = tmp_path / "empty.name"
+    empty.write_text("")
+
+    assert parsers.scheme_has_allele_hashes(str(empty)) is False

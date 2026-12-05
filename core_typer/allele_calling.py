@@ -324,18 +324,78 @@ def write_allele_calls(allele_calls_file, allele_calls):
             writer.writerow(output_record)
 
 
-def write_allele_profile(allele_calls, allele_profile_path):
+ALLELE_FORMATS = ("hash", "id")
+DEFAULT_ALLELE_FORMAT = "hash"
+MISSING_ALLELE = "-"
+
+
+def profile_allele(allele_call, allele_format=DEFAULT_ALLELE_FORMAT):
     """
-    Write a single-row allele profile (locus ids as header, allele ids as the row),
-    in the same order as allele_calls.
+    The value to report for one locus in the allele profile.
+
+    allele_format "hash" (the default) reports md5 content hashes, the
+    allele identifiers locidex / profile_dists / GAS work with:
+      - called: the catalogued allele's hash (closest_allele_hash). Note that
+        when --min-identity/--min-coverage are below 100, this is the hash of
+        the catalogued allele the sample was called as, not of the sample's
+        own observed sequence.
+      - divergent with a novel_allele_hash: that hash, so a new allele still
+        contributes to profile distances instead of becoming missing data.
+      - anything else: "-".
+
+    allele_format "id" reports the scheme's own allele ids: allele_id when
+    called, "-" otherwise (novel alleles have no id, so they are "-").
+
+    :param allele_call: One allele call record (from build_complete_allele_calls)
+    :type allele_call: dict
+    :param allele_format: "hash" or "id"
+    :type allele_format: str
+    :return: The profile value for this locus
+    :rtype: str
+    """
+    if allele_format not in ALLELE_FORMATS:
+        raise ValueError(f"Unknown allele_format: {allele_format} (expected one of {ALLELE_FORMATS})")
+
+    call_status = allele_call["call_status"]
+    if allele_format == "id":
+        return allele_call["allele_id"] if call_status == "called" else MISSING_ALLELE
+
+    if call_status == "called":
+        return allele_call.get("closest_allele_hash") or MISSING_ALLELE
+    if call_status == "divergent" and allele_call.get("novel_allele_hash"):
+        return allele_call["novel_allele_hash"]
+    return MISSING_ALLELE
+
+
+def write_allele_profile(allele_calls, allele_profile_path, sample_id, allele_format=DEFAULT_ALLELE_FORMAT):
+    """
+    Write a "tall" allele profile: one row per locus in the scheme (scheme
+    order), with columns sample_id, locus_id, allele. Every locus gets a row
+    ("-" when nothing is reported), so each file carries the full locus set
+    and profiles from many samples can be combined by concatenation.
 
     :param allele_calls: One allele call record per locus, in scheme order
     :type allele_calls: list[dict]
     :param allele_profile_path: The path to write the allele profile to
     :type allele_profile_path: str
+    :param sample_id: Sample identifier written on every row
+    :type sample_id: str
+    :param allele_format: "hash" or "id" - see profile_allele()
+    :type allele_format: str
     :return: None
     """
+    num_called_without_hash = 0
     with open(allele_profile_path, 'w') as f:
         writer = csv.writer(f, delimiter=',')
-        writer.writerow([allele_call['locus_id'] for allele_call in allele_calls])
-        writer.writerow([allele_call['allele_id'] for allele_call in allele_calls])
+        writer.writerow(["sample_id", "locus_id", "allele"])
+        for allele_call in allele_calls:
+            if allele_format == "hash" and allele_call["call_status"] == "called" and not allele_call.get("closest_allele_hash"):
+                num_called_without_hash += 1
+            writer.writerow([sample_id, allele_call["locus_id"], profile_allele(allele_call, allele_format)])
+
+    if num_called_without_hash:
+        logger.warning(
+            f"{num_called_without_hash} called locus/loci have no allele hash in the scheme and were "
+            f"reported as '{MISSING_ALLELE}' in the hash-based profile. Prepare the scheme with "
+            f"scripts/prepare_cgmlst_scheme.py, or use --allele-format id."
+        )

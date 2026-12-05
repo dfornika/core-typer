@@ -353,19 +353,84 @@ def test_write_novel_alleles(tmp_path):
     assert content == ">locusA novel_allele_hash=abc123\nACGT\n"
 
 
-def test_write_allele_profile_two_rows_matching_order(tmp_path):
-    allele_calls = [
-        {"locus_id": "locusA", "allele_id": "1"},
-        {"locus_id": "locusB", "allele_id": "-"},
+HASH_A = "5d41402abc4b2a76b9719d911017c592"
+HASH_NOVEL = "7d793037a0760186574b0282f2f435e7"
+
+
+def make_profile_calls():
+    return [
+        {"locus_id": "locusA", "call_status": "called", "allele_id": "1",
+         "closest_allele_hash": HASH_A, "novel_allele_hash": None},
+        {"locus_id": "locusB", "call_status": "divergent", "allele_id": "-",
+         "closest_allele_hash": "0" * 32, "novel_allele_hash": HASH_NOVEL},
+        {"locus_id": "locusC", "call_status": "divergent", "allele_id": "-",
+         "closest_allele_hash": "1" * 32, "novel_allele_hash": None},
+        {"locus_id": "locusD", "call_status": "no_hit", "allele_id": "-",
+         "closest_allele_hash": None, "novel_allele_hash": None},
     ]
+
+
+def test_profile_allele_hash_format():
+    calls = make_profile_calls()
+
+    values = [allele_calling.profile_allele(call, "hash") for call in calls]
+
+    # called -> catalogued hash; divergent+novel -> novel hash; else "-"
+    assert values == [HASH_A, HASH_NOVEL, "-", "-"]
+
+
+def test_profile_allele_id_format():
+    calls = make_profile_calls()
+
+    values = [allele_calling.profile_allele(call, "id") for call in calls]
+
+    assert values == ["1", "-", "-", "-"]
+
+
+def test_profile_allele_hash_format_called_without_hash_is_missing():
+    call = {"locus_id": "locusA", "call_status": "called", "allele_id": "1",
+            "closest_allele_hash": None, "novel_allele_hash": None}
+
+    assert allele_calling.profile_allele(call, "hash") == "-"
+
+
+def test_profile_allele_rejects_unknown_format():
+    import pytest
+    with pytest.raises(ValueError):
+        allele_calling.profile_allele(make_profile_calls()[0], "wide")
+
+
+def test_write_allele_profile_tall_hash_default(tmp_path):
     profile_path = tmp_path / "allele_profile.csv"
 
-    allele_calling.write_allele_profile(allele_calls, str(profile_path))
+    allele_calling.write_allele_profile(make_profile_calls(), str(profile_path), "sample1")
 
     with open(profile_path) as f:
         rows = list(csv.reader(f))
 
-    assert rows == [["locusA", "locusB"], ["1", "-"]]
+    assert rows == [
+        ["sample_id", "locus_id", "allele"],
+        ["sample1", "locusA", HASH_A],
+        ["sample1", "locusB", HASH_NOVEL],
+        ["sample1", "locusC", "-"],
+        ["sample1", "locusD", "-"],
+    ]
+
+
+def test_write_allele_profile_tall_id_format(tmp_path):
+    profile_path = tmp_path / "allele_profile.csv"
+
+    allele_calling.write_allele_profile(make_profile_calls(), str(profile_path), "sample1", allele_format="id")
+
+    with open(profile_path) as f:
+        rows = list(csv.DictReader(f))
+
+    assert [(r["sample_id"], r["locus_id"], r["allele"]) for r in rows] == [
+        ("sample1", "locusA", "1"),
+        ("sample1", "locusB", "-"),
+        ("sample1", "locusC", "-"),
+        ("sample1", "locusD", "-"),
+    ]
 
 
 def test_write_allele_calls_includes_all_records(tmp_path):
