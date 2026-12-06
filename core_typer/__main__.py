@@ -16,6 +16,7 @@ from . import config
 from . import parsers
 from . import utils
 from . import merge
+from . import report
 from . import metadata
 from . import scheme as scheme_mod
 from . import read_evidence
@@ -26,9 +27,12 @@ def main():
     # Typing itself stays the bare "core-typer --R1 ..." form for compatibility.
     if len(sys.argv) > 1 and sys.argv[1] == 'merge':
         return merge.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == 'report':
+        return report.main(sys.argv[2:])
 
     parser = argparse.ArgumentParser(description='A cgMLST Typing Tool',
-                                     epilog='To combine allele profiles from many samples into one matrix, run: core-typer merge --help')
+                                     epilog='To combine allele profiles from many samples into one matrix, run: core-typer merge --help. '
+                                            'For an HTML QC report over output directories, run: core-typer report --help')
     parser.add_argument('-v', '--version', action='version', version='%(prog)s ' + __version__)
     parser.add_argument('-t', '--threads', type=int, default=1, help='Number of CPU threads to use (default: 1)')
     parser.add_argument('-s', '--sample-id', '-p', '--prefix', dest='sample_id',
@@ -129,14 +133,21 @@ def main():
         pass2_prefix = read_evidence.run_second_pass(
             allele_calls, scheme.fasta, alignment_params['scheme'], args.R1, args.R2, analysis_tmpdir, threads=args.threads,
         )
+        baseline = None
         if pass2_prefix is None:
             consensus_by_template = {}
         else:
             pass2_results = parsers.parse_kma_result(f"{pass2_prefix}.res", template_parser=scheme.parse_template)
+            pass2_matrices = read_evidence.parse_kma_matrix(f"{pass2_prefix}.mat.gz")
             baseline = read_evidence.annotate_read_evidence(
-                allele_calls, f"{pass2_prefix}.mat.gz", pass2_results, min_depth_ratio=args.duplicate_depth_ratio,
+                allele_calls, pass2_matrices, pass2_results, min_depth_ratio=args.duplicate_depth_ratio,
             )
             logging.info(f"Second pass baseline read depth: {baseline}")
+            minor_fractions_file = os.path.join(args.outdir, "minor_base_fractions.csv")
+            read_evidence.write_minor_fraction_histogram(
+                read_evidence.minor_fraction_histogram(pass2_matrices), minor_fractions_file,
+            )
+            logging.info(f"Writing minor-base fraction histogram: {minor_fractions_file}")
             consensus_by_template = parsers.parse_kma_consensus_fasta(f"{pass2_prefix}.fsa")
         num_multicopy = sum(1 for call in allele_calls if call.get("multicopy"))
     logging.info(f"{num_multicopy} locus/loci flagged as possibly multi-copy")
@@ -163,6 +174,7 @@ def main():
     logging.info(f"Writing {num_rejected} rejected novel allele candidate(s): {rejected_novel_alleles_file}")
 
     qc_stats = qc.calculate_qc_stats(allele_calls)
+    qc_stats['baseline_read_depth'] = baseline if not is_blast else None
 
     qc_stats_file = os.path.join(args.outdir, 'qc.csv')
     logging.info(f"Writing QC stats: {qc_stats_file}")
@@ -188,6 +200,8 @@ def main():
     }
     if is_blast:
         outputs["blast_hits"] = blast_hits_file
+    elif os.path.exists(os.path.join(args.outdir, "minor_base_fractions.csv")):
+        outputs["minor_base_fractions"] = os.path.join(args.outdir, "minor_base_fractions.csv")
     run_metadata_file = os.path.join(args.outdir, "run_metadata.json")
     run_metadata = metadata.build_run_metadata(
         args, sample_id, scheme, len(locus_ids), started_at, metadata.utc_now(), qc_stats, allele_calls, outputs,

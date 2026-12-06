@@ -54,6 +54,7 @@ def write_qc_stats(qc_stats, qc_stats_file):
         'percent_called',
         'mean_depth',
         'stdev_depth',
+        'baseline_read_depth',
     ]
     with open(qc_stats_file, 'w') as f:
         writer = csv.DictWriter(f, fieldnames=qc_fieldnames, dialect='unix', quoting=csv.QUOTE_MINIMAL, extrasaction='ignore')

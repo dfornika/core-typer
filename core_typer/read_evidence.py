@@ -257,7 +257,57 @@ def duplicate_evidence(ev, min_depth_ratio=DUPLICATE_MIN_DEPTH_RATIO):
     return "+".join(reasons) or None
 
 
-def annotate_read_evidence(allele_calls, pass2_matrix_path, pass2_results=None,
+MINOR_FRACTION_BIN_WIDTH = 0.01
+
+
+def minor_fraction_histogram(matrices, templates=None):
+    """
+    Genome-wide distribution of the minor-base fraction: for every interior
+    position (END_TRIM from each end) with >= CONFLICT_MIN_DEPTH reads, the
+    share of reads carrying the second most common symbol (base or gap),
+    binned from 0 to 0.5 in MINOR_FRACTION_BIN_WIDTH steps.
+
+    A pure isolate puts nearly everything in the lowest bins (sequencing
+    error); reads from a second strain mixed in at fraction f add a second
+    mode near f across many loci; duplicated or paralogous loci add a few
+    positions near 0.5.
+
+    :param matrices: Parsed kma matrix (parse_kma_matrix)
+    :param templates: Only count these templates (default: all)
+    :return: list of (bin_start, bin_end, positions), bins in order
+    :rtype: list[tuple[float, float, int]]
+    """
+    num_bins = round(0.5 / MINOR_FRACTION_BIN_WIDTH)
+    counts = [0] * num_bins
+    for template, rows in matrices.items():
+        if templates is not None and template not in templates:
+            continue
+        length = sum(1 for base, _ in rows if base != "-")
+        position = -1
+        for base, row_counts in rows:
+            if base == "-":
+                continue
+            position += 1
+            if not (END_TRIM <= position < length - END_TRIM):
+                continue
+            depth = sum(row_counts)
+            if depth < CONFLICT_MIN_DEPTH:
+                continue
+            minor = sorted(row_counts, reverse=True)[1] / depth
+            counts[min(int(minor / MINOR_FRACTION_BIN_WIDTH), num_bins - 1)] += 1
+    return [(round(i * MINOR_FRACTION_BIN_WIDTH, 2), round((i + 1) * MINOR_FRACTION_BIN_WIDTH, 2), n)
+            for i, n in enumerate(counts)]
+
+
+def write_minor_fraction_histogram(histogram, path):
+    """Write minor_fraction_histogram() output as CSV: bin_start,bin_end,positions."""
+    with open(path, "w") as f:
+        f.write("bin_start,bin_end,positions\n")
+        for start, end, n in histogram:
+            f.write(f"{start:.2f},{end:.2f},{n}\n")
+
+
+def annotate_read_evidence(allele_calls, pass2_matrix, pass2_results=None,
                            min_depth_ratio=DUPLICATE_MIN_DEPTH_RATIO):
     """
     Annotate allele calls in place with second-pass read evidence
@@ -266,13 +316,13 @@ def annotate_read_evidence(allele_calls, pass2_matrix_path, pass2_results=None,
     duplicate flag (multicopy / multicopy_evidence).
 
     :param allele_calls: Allele calls from the first pass (build_complete_allele_calls)
-    :param pass2_matrix_path: kma -matrix output of the second pass
+    :param pass2_matrix: kma -matrix output of the second pass: a path, or already parsed (parse_kma_matrix)
     :param pass2_results: Second-pass kma results by locus (parsers.parse_kma_result), for template coverage
     :param min_depth_ratio: copy_number at or above which a locus is flagged
     :return: The baseline depth used for copy_number (None if it couldn't be determined)
     :rtype: float | None
     """
-    matrices = parse_kma_matrix(pass2_matrix_path)
+    matrices = parse_kma_matrix(pass2_matrix) if isinstance(pass2_matrix, str) else pass2_matrix
     pass2_results = pass2_results or {}
     evidence_by_locus = {}
     for call in allele_calls:

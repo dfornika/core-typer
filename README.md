@@ -201,7 +201,8 @@ matches CGE cgMLSTFinder's approach.
   - `hash` (default): md5 content hashes, the allele identifiers [locidex](https://github.com/phac-nml/locidex), profile_dists and [GAS](https://github.com/phac-nml/genomic_address_service) use. A `called` locus reports its catalogued allele's hash (`closest_allele_hash`); a `divergent` locus with a `novel_allele_hash` reports that hash, so a new allele still contributes to profile distances instead of becoming missing data; anything else is `-`. Requires a hash-prepared scheme (see "Hash-based allele identifiers" below) - core-typer checks this before aligning and exits with an error if the scheme has no hashes. Note that with `--min-identity`/`--min-coverage` below 100, a `called` locus reports the hash of the catalogued allele it was called as, not of the sample's own observed sequence.
   - `id`: the scheme's own allele ids - `allele_id` if `called`, otherwise `-` (novel alleles have no id).
   - `sample_id` is `--sample-id` if given, otherwise derived from the input file name: R1 for reads (with sequence/compression extensions and a trailing read-1 marker such as `_R1`, `_R1_001` or `_1` removed), or the assembly/CDS file name without its extensions.
-- `qc.csv` - `num_loci`, `num_called_alleles`, `num_divergent`, `num_no_hit`, `num_possible_multicopy_loci` (loci flagged `multicopy`), `percent_called`, `mean_depth`, `stdev_depth` (`mean_depth`/`stdev_depth` are computed over loci with any hit - `called` or `divergent` - since `no_hit` loci have no depth measurement)
+- `qc.csv` - `num_loci`, `num_called_alleles`, `num_divergent`, `num_no_hit`, `num_possible_multicopy_loci` (loci flagged `multicopy`), `percent_called`, `mean_depth`, `stdev_depth` (`mean_depth`/`stdev_depth` are computed over loci with any hit - `called` or `divergent` - since `no_hit` loci have no depth measurement), `baseline_read_depth` (reads only: the depth that `copy_number` is relative to - the median `read_depth` over loci that look single-copy; empty for assembly/CDS input)
+- `minor_base_fractions.csv` - reads only. A genome-wide histogram, as a contamination check: for every well-covered position (>= 10 reads, more than 20 bp from either end of its locus) in the second-pass alignment, the share of reads carrying the second most common base, in 0.01-wide bins from 0 to 0.5 (columns `bin_start,bin_end,positions`). A pure isolate puts nearly all positions in the lowest bins (sequencing error); a second strain mixed in at fraction *f* adds a bump near *f* across many positions.
 - `blast_hits.tsv` - the raw `blastn` hit table (outfmt 6, with a column header), copied from the tmp directory so it stays reviewable after cleanup. `--assembly`/`--cds` runs only.
 - `run_metadata.json` - provenance for the run: `sample_id`, `input_type`, the command line, start/finish times and duration, tool versions (core-typer, python, kma or blastn, pyrodigal), the inputs (path, size and md5), the scheme (path, type, number of loci, md5 of its FASTA, and for a locidex db its `config.json`), all other parameters, a summary (the `qc.csv` stats plus counts of each `novel_allele_status`), and the paths of the output files.
 
@@ -225,6 +226,22 @@ gas mcluster -i dists/results.text -o clusters -t 10,5,0
 - `--loci <file>` (one locus per line; a leading `locus_name`/`locus_id` header line is skipped) fixes the columns and their order instead - useful to keep query and reference matrices aligned, or to restrict to a core locus set. Listed loci found in no input are written as all `-`; unlisted loci are dropped.
 - Each sample must come from exactly one input file, with at most one row per locus; inputs are fully validated before anything is written. An input file may hold more than one sample (e.g. an already-concatenated tall file).
 - Output goes to stdout unless `-o` is given. Memory use is bounded by the largest single input file, not by the size of the merged matrix.
+
+### QC report
+
+`core-typer report` writes one self-contained HTML file (no network access
+needed) summarizing any number of core-typer output directories, to help pick
+out poor-quality samples and see where thresholds sit relative to the data:
+
+```
+core-typer report results/sample1 results/sample2 -o report.html
+# a folder of output directories works too (searched one level down):
+core-typer report results/ -o report.html
+```
+
+- **Batch overview** - one sortable row per sample: loci typed, the share of hit loci that were typed, baseline read depth, copy-number spread (IQR), share of loci with conflicting positions, share of mixed positions (from `minor_base_fractions.csv`), multi-copy flags and rejected novel alleles. Values far from the rest of the batch (robust z-score >= 3.5, median/MAD; needs >= 4 samples) are marked as outliers.
+- **Sample detail** - for the selected sample: locus outcomes (called, novel, each rejection reason, absent); the copy-number distribution with the depth-flag threshold; the minor-base fraction histogram; and a conflict map (copy number vs conflicts per bp for every locus with conflicts or a flag, with the duplicate-flag regions shaded). Histograms and the conflict map have a linear/log toggle; every chart has hover tooltips and a data table.
+- The read-evidence charts need read input; assembly/CDS runs show the batch metrics and locus outcomes only. Output directories from before `minor_base_fractions.csv` / `baseline_read_depth` were added still load, with those values blank.
 
 ### Hash-based allele identifiers
 

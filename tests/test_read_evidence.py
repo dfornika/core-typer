@@ -143,3 +143,24 @@ def test_annotate_read_evidence(tmp_path):
     assert b["consensus_coverage"] == 99.5
     assert (c["copy_number"], c["multicopy"], c["multicopy_evidence"]) == (2.0, True, "depth")
     assert (d["copy_number"], d["multicopy"], d["read_depth"]) == (None, False, None)
+
+
+def test_minor_fraction_histogram():
+    rows = rows_for([100] * 200, minor={50: 0.2, 60: 0.2, 70: 0.5, 5: 0.3})  # position 5 is in the trimmed end
+    rows[100] = ("A", [5, 0, 0, 0, 0, 0])                                    # below CONFLICT_MIN_DEPTH: skipped
+    hist = read_evidence.minor_fraction_histogram({"t1": rows, "t2": rows_for([100] * 200)}, templates={"t1"})
+
+    assert len(hist) == 50
+    assert hist[0][:2] == (0.0, 0.01) and hist[-1][:2] == (0.49, 0.5)
+    counts = {start: n for start, _, n in hist}
+    interior = 200 - 2 * read_evidence.END_TRIM
+    assert counts[0.2] == 2
+    assert counts[0.49] == 1          # 0.5 goes in the last bin
+    assert counts[0.0] == interior - 3 - 1
+    assert sum(counts.values()) == interior - 1
+
+
+def test_write_minor_fraction_histogram(tmp_path):
+    path = tmp_path / "minor.csv"
+    read_evidence.write_minor_fraction_histogram([(0.0, 0.01, 7), (0.01, 0.02, 0)], str(path))
+    assert path.read_text() == "bin_start,bin_end,positions\n0.00,0.01,7\n0.01,0.02,0\n"
