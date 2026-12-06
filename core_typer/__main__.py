@@ -16,6 +16,7 @@ from . import config
 from . import parsers
 from . import utils
 from . import merge
+from . import metadata
 from . import scheme as scheme_mod
 
 
@@ -49,6 +50,7 @@ def main():
     args = parser.parse_args()
 
     config.configure_logging({'log_level': args.log_level})
+    started_at = metadata.utc_now()
 
     args = utils.validate_args(args, parser)
     sample_id = utils.derive_sample_id(args)
@@ -136,8 +138,10 @@ def main():
         novel_alleles = allele_calling.extract_novel_alleles(allele_calls, consensus_by_template)
     novel_alleles_file = os.path.join(args.outdir, "novel_alleles.fsa")
     logging.info(f"Writing {len(novel_alleles)} candidate novel allele(s): {novel_alleles_file}")
-    allele_calling.write_novel_alleles(novel_alleles, novel_alleles_file)
-    logging.debug(f"Writing candidate novel alleles completed: {novel_alleles_file}")
+    allele_calling.write_novel_alleles(allele_calls, novel_alleles_file, sample_id=sample_id)
+    rejected_novel_alleles_file = os.path.join(args.outdir, "rejected_novel_alleles.fsa")
+    num_rejected = allele_calling.write_rejected_novel_alleles(allele_calls, rejected_novel_alleles_file, sample_id=sample_id)
+    logging.info(f"Writing {num_rejected} rejected novel allele candidate(s): {rejected_novel_alleles_file}")
 
     possible_multicopy_loci = allele_calling.find_possible_multicopy_loci(parsed_alignment_result, min_depth_ratio=args.multicopy_depth_ratio)
     multicopy_loci_file = os.path.join(args.outdir, "possible_multicopy_loci.csv")
@@ -155,14 +159,34 @@ def main():
 
     allele_calls_file = os.path.join(args.outdir, "allele_calls.csv")
     logging.info(f"Writing allele calls: {allele_calls_file}")
-    allele_calling.write_allele_calls(allele_calls_file, allele_calls)
+    allele_calling.write_allele_calls(
+        allele_calls_file, allele_calls, sample_id=sample_id, allele_format=args.allele_format,
+        multicopy_loci={record["locus_id"] for record in possible_multicopy_loci},
+    )
     logging.debug(f"Writing allele calls completed: {allele_calls_file}")
 
     allele_profile_file = os.path.join(args.outdir, "allele_profile.csv")
     logging.info(f"Writing allele profile: {allele_profile_file}")
     allele_calling.write_allele_profile(allele_calls, allele_profile_file, sample_id, allele_format=args.allele_format)
     logging.debug(f"Writing allele profile completed: {allele_profile_file}")
-    
+
+    outputs = {
+        "allele_profile": allele_profile_file,
+        "allele_calls": allele_calls_file,
+        "novel_alleles": novel_alleles_file,
+        "rejected_novel_alleles": rejected_novel_alleles_file,
+        "possible_multicopy_loci": multicopy_loci_file,
+        "qc": qc_stats_file,
+    }
+    if is_blast:
+        outputs["blast_hits"] = blast_hits_file
+    run_metadata_file = os.path.join(args.outdir, "run_metadata.json")
+    run_metadata = metadata.build_run_metadata(
+        args, sample_id, scheme, len(locus_ids), started_at, metadata.utc_now(), qc_stats, allele_calls, outputs,
+    )
+    logging.info(f"Writing run metadata: {run_metadata_file}")
+    metadata.write_run_metadata(run_metadata, run_metadata_file)
+
     if not args.no_cleanup:
         shutil.rmtree(analysis_tmpdir)
         logging.info(f"Deleted tmp directory: {analysis_tmpdir}")

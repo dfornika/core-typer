@@ -271,18 +271,28 @@ def parse_allele_calls(allele_calls_path):
     int_fields = [
         'score',
         'template_length',
+        'observed_length',
+        'ambiguous_bases',
+        'internal_stops',
+        'num_hits',
+        'source_start',
+        'source_end',
     ]
     float_fields = [
         'query_identity',
         'template_identity',
         'template_coverage',
+        'query_coverage',
         'depth',
+        'evalue',
     ]
 
     with open(allele_calls_path, 'r') as f:
         reader = csv.DictReader(f, delimiter=',')
         for row in reader:
             for field in float_fields:
+                if field not in row:
+                    continue
                 if row[field] == '':
                     row[field] = None
                     continue
@@ -292,6 +302,8 @@ def parse_allele_calls(allele_calls_path):
                     logger.error(f"Error parsing value: {row[field]} as float.")
                     exit(-1)
             for field in int_fields:
+                if field not in row:
+                    continue
                 if row[field] == '':
                     row[field] = None
                     continue

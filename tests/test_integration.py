@@ -5,6 +5,7 @@ PATH, and are skipped otherwise - they're meant to activate once a full
 core-typer environment (not just the unit-test dependencies) is available.
 """
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -174,3 +175,13 @@ def test_locidex_db_reads_builds_kma_index_and_calls_hashes(tmp_path):
     assert _read_profile(str(outdir)) == expected
     # the kma index is cached inside the db for later runs
     assert (db / "kma" / "nucleotide.comp.b").stat().st_size > 0
+    # per-locus evidence and run metadata
+    calls = list(csv.DictReader(open(outdir / "allele_calls.csv")))
+    assert all(row["allele"] == expected[row["locus_id"]] for row in calls)
+    assert all(float(row["depth"]) > 0 for row in calls)
+    run_metadata = json.loads((outdir / "run_metadata.json").read_text())
+    assert run_metadata["input_type"] == "reads"
+    assert run_metadata["scheme"]["type"] == "locidex"
+    assert set(run_metadata["inputs"]) == {"R1", "R2"}
+    assert run_metadata["tool_versions"]["kma"].startswith("KMA")
+    assert run_metadata["parameters"]["allele_format"] == "hash"
