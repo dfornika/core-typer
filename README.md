@@ -31,7 +31,7 @@ pip install -e .
 ```
 usage: core-typer [-h] [-v] [-t THREADS] [-s SAMPLE_ID] [--allele-format {hash,id}]
                   [--min-identity MIN_IDENTITY] [--min-coverage MIN_COVERAGE]
-                  [--multicopy-depth-ratio MULTICOPY_DEPTH_RATIO]
+                  [--duplicate-depth-ratio DUPLICATE_DEPTH_RATIO]
                   [--R1 R1] [--R2 R2] [--assembly ASSEMBLY] [--cds CDS] [--scheme SCHEME]
                   [--tmpdir TMPDIR] [--no-cleanup] [--log-level LOG_LEVEL] [--outdir OUTDIR]
 
@@ -53,9 +53,9 @@ options:
                         Minimum percent identity (default: 100.0)
   --min-coverage MIN_COVERAGE
                         Minimum percent coverage (default: 100.0)
-  --multicopy-depth-ratio MULTICOPY_DEPTH_RATIO
-                        For read input, minimum depth of a secondary hit relative to a locus's best hit
-                        for the locus to be flagged as possible multi-copy (default: 0.15)
+  --duplicate-depth-ratio DUPLICATE_DEPTH_RATIO
+                        For read input, flag a locus as possibly multi-copy when its read depth is at
+                        least this many times the genome-wide baseline (default: 1.7)
   --R1 R1               Read 1
   --R2 R2               Read 2
   --assembly ASSEMBLY   Assembly/contigs fasta; CDS are extracted with pyrodigal before typing (alternative to --R1/--R2)
@@ -69,6 +69,28 @@ options:
 ```
 
 Provide exactly one input: `--R1`/`--R2` (reads, via `kma`), `--assembly` (a genome assembly, via `blastn` on pyrodigal-extracted CDS), or `--cds` (pre-extracted CDS, via `blastn`).
+
+### Read input: two kma passes
+
+Reads are aligned twice:
+
+1. **First pass**, against every allele in the scheme. This picks the closest catalogued allele at each locus and decides `called` vs `divergent`. kma resolves reads that match several templates with its ConClave scheme, which assigns each read to exactly one template. That's what makes exact-allele calling work - the true allele explains the most reads and wins - but for a *new* allele no template matches, and reads covering its variants are often assigned to other catalogued alleles that happen to share those variants. The best template is left with holes: low depth, and bases kma writes in lowercase because they aren't significantly better supported than the alternatives.
+2. **Second pass**, against only the best allele of each locus (built on the fly; a few seconds to index). All of a locus's reads now pile onto one template. Its consensus is used for novel alleles, and its per-position base counts (`kma -matrix`) give the read evidence in `allele_calls.csv`. It runs without `-and`, because kma's template significance test assumes a large database and drops genuinely covered loci in a small one.
+
+Novel alleles from reads require the second pass to cover the whole template, a consensus of only uppercase A/C/G/T, and no internal stop codons.
+
+**Duplicate (multi-copy) loci.** The second pass's evidence gives two signals:
+- `copy_number`: the locus's median read depth relative to the genome-wide baseline (the median over loci that look single-copy). Identical or near-identical extra copies draw proportionally more reads, so this reads ~2 for two copies and ~3 for three.
+- Conflicting positions: where reads from a diverged second copy collapse onto one template, a second base appears at many positions across the locus at about half the reads.
+
+A locus is flagged (`multicopy`, with `multicopy_evidence`) when `copy_number` >= `--duplicate-depth-ratio` (default 1.7) (`depth`), or when conflicts are dense (>= 1 per 200 bp), balanced (median minor-base fraction >= 0.3), spread over at least half the locus, and at normal depth (`mixed_bases`).
+
+How well this works was checked on simulated insertions and on five complete Salmonella genomes (FDA-ARGOS PacBio assemblies with matching Illumina reads, typed against the locidex wgMLST Salmonella db):
+- Simulated extra copies were detected for every full-length copy down to 90% identity (40/40) and for three-copy loci (8/8); 85%-identity and half-length copies were mostly missed.
+- In the real genomes, 24/30 chromosomal multi-copy loci were flagged. The misses were all distant (80-88% identity) copies whose reads only partly map. 97 of ~20,900 single-copy loci were falsely flagged, 79 of them in one isolate (older HiSeq 2000 data) with a strong coverage gradient.
+- Known confounders of `copy_number`: coverage is naturally higher near the replication origin than the terminus in growing cultures (we saw up to ~1.5x), and actively replicating prophages raise local coverage. Plasmid loci read the plasmid's copy number. Treat a flag as evidence to look at, not a call.
+
+On the same five genomes, the second pass produced 13,049 novel allele hashes at 99.1% accuracy against the complete genomes, compared with 8,990 at 99.2% from the first pass alone.
 
 ### Assembly / CDS input
 
@@ -116,8 +138,9 @@ Differences from `--R1`/`--R2` mode:
 - `depth` is always blank - there's no read-depth concept for an already-assembled contig.
 - Novel alleles (`novel_allele_hash`/`novel_alleles.fsa`) come from the sample's own sequence rather than a kma consensus. For a `divergent` locus, core-typer takes the region the best-matching catalogued allele spans, extending the alignment out to the allele's ends, the same way locidex's default (`raw`) extraction delimits a locus. For `--assembly` input that region is cut from the **contig**, using the pyrodigal CDS's position, so an allele whose ends fall outside the predicted CDS (e.g. a different start-codon call) is still recovered whole. For `--cds` input it is cut from the supplied CDS. A hash is only produced when the hit has >= 80% identity and covers >= 80% of the allele (locidex's default thresholds), the region lies within the contig/CDS, and the sequence has no ambiguous bases and no internal stop codons.
 
-`possible_multicopy_loci.csv`/`num_hits` still work for assembly/CDS input:
-`blastn`, unlike kma's competitive read mapping, reports every hit above its
+For assembly/CDS input, a locus is flagged `multicopy` (`multicopy_evidence`
+`multiple_hits`) when distinct CDS match it: `blastn`, unlike kma's
+competitive read mapping, reports every hit above its
 significance threshold, including several similar catalogued alleles all
 matching the same genomic region - core-typer collapses hits that overlap
 substantially on the query down to the single best-scoring one before
@@ -155,31 +178,30 @@ matches CGE cgMLSTFinder's approach.
   - `allele`: the value written to `allele_profile.csv` for this locus (per `--allele-format`), so the two files can be joined
   - `call_status`: `called` (best hit met `--min-identity`/`--min-coverage`), `divergent` (a hit was found but didn't meet the thresholds), or `no_hit` (no reads mapped to / no CDS matched this locus at all)
   - `novel_allele_status`: for a `divergent` locus, whether its observed sequence became a novel allele hash (`hashed`) or why not:
-    - `low_identity` / `low_coverage`: the best hit was below the novel-allele thresholds (reads: full template coverage; assembly/CDS: >= 80% identity and coverage)
+    - `low_identity` / `low_coverage`: the best hit was below the novel-allele thresholds (reads: full template coverage in the second kma pass; assembly/CDS: >= 80% identity and coverage)
     - `no_sequence`: no observed sequence was available (no kma consensus, or the CDS wasn't found)
     - `incomplete`: the allele region runs off the end of the contig/CDS
-    - `ambiguous_bases`: the observed sequence has bases other than uppercase A/C/G/T - for reads this includes lowercase bases, which kma uses to flag consensus positions it couldn't call confidently (often just one base)
-    - `internal_stop`: the observed sequence has an internal stop codon (assembly/CDS only; for reads, `internal_stops` is reported but not used as a filter yet)
+    - `ambiguous_bases`: the observed sequence has bases other than uppercase A/C/G/T - for reads this includes lowercase bases, which kma writes when a base isn't significantly better supported than the alternatives (very low depth or conflicting reads)
+    - `internal_stop`: the observed sequence has an internal stop codon
 
     Blank for `called` and `no_hit` loci.
   - `allele_id`: the called allele id, or `-` if not `called`
   - `closest_allele_id` / `closest_allele_hash`: the allele id (and, for hash-prepared schemes, md5 hash - see below) of the best-scoring hit regardless of call_status - for `divergent` loci this is the nearest known allele; blank for `no_hit`
   - `novel_allele_hash`: the md5 hash of the sample's own observed sequence, for loci with `novel_allele_status` `hashed` - a candidate new allele, also written to `novel_alleles.fsa`. See "Assembly / CDS input" above for how the sequence is recovered from assemblies.
-  - `multicopy`: `True` if the locus is listed in `possible_multicopy_loci.csv`
+  - `multicopy`, `multicopy_evidence`: whether the locus may be present in more than one copy, and why - `depth` and/or `mixed_bases` for reads, `multiple_hits` for assembly/CDS (see "Read input: two kma passes" and "Assembly / CDS input")
+  - `copy_number` (reads): the locus's median second-pass read depth relative to the genome-wide baseline
   - `query_identity`, `template_identity`, `template_coverage`, `query_coverage` (reads), `depth` (reads), `score`, `evalue` (assembly/CDS), `template_length`: from the best-scoring hit
+  - `read_depth`, `min_read_depth`, `low_depth_positions` (< 5 reads), `conflict_positions`, `median_conflict_minor_fraction`, `conflict_span`, `consensus_coverage` (reads): second-pass evidence. Depth summaries skip 20 bp at each end; a conflict is a position with >= 10 reads where the second most common base (or a gap) has >= 20% of them; `conflict_span` is the fraction of the locus between the first and last conflict; `consensus_coverage` is the second pass's template coverage
   - `observed_length`, `ambiguous_bases`, `internal_stops`: about the observed sequence, when one was recovered for a `divergent` locus
-  - `num_hits`: total number of candidate templates found for this locus (usually 1). Only the single best-scoring hit is ever called - a value `> 1` means more than one candidate was found and the others were discarded; see `possible_multicopy_loci.csv`.
+  - `num_hits`: number of candidate templates found for this locus in the first pass (for reads, other catalogued alleles that drew some reads; for assembly/CDS, distinct CDS). Only the best-scoring hit is called.
   - `query_seqid`, `source_seqid`, `source_start`, `source_end`, `source_strand` (assembly/CDS): the matching CDS, and where the locus lies - on the contig for `--assembly`, on the CDS for `--cds` - as 1-based inclusive coordinates spanning the full closest allele, and the strand the allele reads on. Coordinates can fall outside the sequence when the allele runs off its end (`incomplete`).
 - `novel_alleles.fsa` - FASTA of the observed sequence for each locus with a `novel_allele_hash`. Headers are `>locus_id|hash` (unique per distinct allele, so FASTAs from many samples can be concatenated and deduplicated by id) followed by `key=value` evidence: `sample_id`, `closest_allele_id`, `closest_allele_hash`, `query_identity`, `template_coverage`, `length`, `depth` (reads), `internal_stops`, `ambiguous_bases`, and `location=seqid:start-end(strand)` (assembly/CDS). Empty if there are none.
 - `rejected_novel_alleles.fsa` - for troubleshooting: the observed sequences of `divergent` loci that were recovered but not accepted as novel alleles (`ambiguous_bases`, `internal_stop`), in the same format plus `status=<novel_allele_status>`. The hash in the id is the sequence's own md5 (what locidex would report for it, e.g. in its non-conservative modes), but it isn't used in the profile.
-- `possible_multicopy_loci.csv` - one row per candidate hit, for any locus with more than one *substantial* hit. A genuine second gene copy can result in more than one hit being found for a locus instead of it being silently merged into the first - this is evidence of a *possible* duplication/multi-copy locus, not confirmation (core-typer doesn't yet combine or otherwise specially handle multi-copy loci - it still just calls the single best hit in `allele_calls.csv`). Empty if there's no such evidence.
-  - For **read input**, secondary hits are filtered by depth: at high coverage a few stray reads map to other near-identical alleles of the same single-copy locus, and kma reports each as a shallow separate hit. A secondary hit only counts when its depth is at least `--multicopy-depth-ratio` (default 0.15) of the locus's best-hit depth, so a locus is flagged only when a second copy draws comparable coverage. Without this filter the report is dominated by shallow noise (e.g. thousands of loci flagged at 100x depth vs. a few dozen genuine candidates).
-  - For **assembly/CDS input** there is no depth; hits are already deduplicated to distinct genomic regions, so any locus with more than one hit is reported.
 - `allele_profile.csv` - a "tall" profile, one row per locus in the scheme (scheme order), with columns `sample_id,locus_id,allele`. Every locus gets a row, so each file carries the full locus set. Use `core-typer merge` to combine many samples' profiles into the wide matrix profile_dists / GAS expect (see "Merging profiles" below). The `allele` value depends on `--allele-format`:
   - `hash` (default): md5 content hashes, the allele identifiers [locidex](https://github.com/phac-nml/locidex), profile_dists and [GAS](https://github.com/phac-nml/genomic_address_service) use. A `called` locus reports its catalogued allele's hash (`closest_allele_hash`); a `divergent` locus with a `novel_allele_hash` reports that hash, so a new allele still contributes to profile distances instead of becoming missing data; anything else is `-`. Requires a hash-prepared scheme (see "Hash-based allele identifiers" below) - core-typer checks this before aligning and exits with an error if the scheme has no hashes. Note that with `--min-identity`/`--min-coverage` below 100, a `called` locus reports the hash of the catalogued allele it was called as, not of the sample's own observed sequence.
   - `id`: the scheme's own allele ids - `allele_id` if `called`, otherwise `-` (novel alleles have no id).
   - `sample_id` is `--sample-id` if given, otherwise derived from the input file name: R1 for reads (with sequence/compression extensions and a trailing read-1 marker such as `_R1`, `_R1_001` or `_1` removed), or the assembly/CDS file name without its extensions.
-- `qc.csv` - `num_loci`, `num_called_alleles`, `num_divergent`, `num_no_hit`, `num_possible_multicopy_loci`, `percent_called`, `mean_depth`, `stdev_depth` (`mean_depth`/`stdev_depth` are computed over loci with any hit - `called` or `divergent` - since `no_hit` loci have no depth measurement)
+- `qc.csv` - `num_loci`, `num_called_alleles`, `num_divergent`, `num_no_hit`, `num_possible_multicopy_loci` (loci flagged `multicopy`), `percent_called`, `mean_depth`, `stdev_depth` (`mean_depth`/`stdev_depth` are computed over loci with any hit - `called` or `divergent` - since `no_hit` loci have no depth measurement)
 - `blast_hits.tsv` - the raw `blastn` hit table (outfmt 6, with a column header), copied from the tmp directory so it stays reviewable after cleanup. `--assembly`/`--cds` runs only.
 - `run_metadata.json` - provenance for the run: `sample_id`, `input_type`, the command line, start/finish times and duration, tool versions (core-typer, python, kma or blastn, pyrodigal), the inputs (path, size and md5), the scheme (path, type, number of loci, md5 of its FASTA, and for a locidex db its `config.json`), all other parameters, a summary (the `qc.csv` stats plus counts of each `novel_allele_status`), and the paths of the output files.
 

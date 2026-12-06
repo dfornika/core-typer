@@ -225,23 +225,49 @@ def test_find_possible_multicopy_loci_without_depth_flags_all_multihit_loci():
     assert [r["allele_id"] for r in multicopy_records] == ["1", "2"]
 
 
-def test_write_possible_multicopy_loci(tmp_path):
-    multicopy_records = [
-        {"locus_id": "locusA", "allele_id": "1", "query_identity": 100.0, "template_coverage": 100.0, "depth": 30.0, "score": 500},
-        {"locus_id": "locusA", "allele_id": "2", "query_identity": 97.0, "template_coverage": 100.0, "depth": 28.0, "score": 300},
+def test_annotate_multiple_hit_loci_flags_loci_with_several_hits():
+    parsed = {
+        "locusA": [make_kma_result("1", score=500, depth=None), make_kma_result("2", score=300, depth=None)],
+        "locusB": [make_kma_result("1", score=500, depth=None) | {"locus_id": "locusB"}],
+    }
+    calls = allele_calling.build_complete_allele_calls(["locusA", "locusB"], parsed)
+
+    assert allele_calling.annotate_multiple_hit_loci(calls, parsed) == 1
+    assert (calls[0]["multicopy"], calls[0]["multicopy_evidence"]) == (True, "multiple_hits")
+    assert (calls[1]["multicopy"], calls[1]["multicopy_evidence"]) == (False, None)
+
+
+def test_extract_novel_alleles_rejects_internal_stop():
+    allele_calls = [
+        allele_calling.choose_best_allele(
+            [make_kma_result("1", score=500, query_identity=98.0, template_coverage=100.0)], min_identity=100.0,
+        ),
     ]
-    multicopy_path = tmp_path / "possible_multicopy_loci.csv"
+    novel = allele_calling.extract_novel_alleles(allele_calls, {"locusA_1": "ATGTAAGCTTAA"})
 
-    allele_calling.write_possible_multicopy_loci(multicopy_records, str(multicopy_path))
+    assert novel == []
+    assert allele_calls[0]["novel_allele_status"] == allele_calling.NOVEL_INTERNAL_STOP
+    assert allele_calls[0]["internal_stops"] == 1
 
-    with open(multicopy_path) as f:
-        rows = list(csv.DictReader(f))
 
-    assert len(rows) == 2
-    assert rows[0]["locus_id"] == "locusA"
-    assert rows[0]["allele_id"] == "1"
-    assert rows[1]["allele_id"] == "2"
-    assert rows[1]["query_identity"] == "97.0"
+def test_extract_novel_alleles_judges_coverage_on_second_pass():
+    # first-pass coverage is partial (reads split across alleles); the
+    # second pass covers the whole template, so the locus qualifies
+    split = allele_calling.choose_best_allele(
+        [make_kma_result("1", score=500, query_identity=98.0, template_coverage=90.0)], min_identity=100.0,
+    )
+    split["consensus_coverage"] = 100.0
+    # and the reverse: full first-pass coverage doesn't rescue an incomplete second pass
+    incomplete = allele_calling.choose_best_allele(
+        [make_kma_result("2", score=500, query_identity=98.0, template_coverage=100.0)], min_identity=100.0,
+    )
+    incomplete["consensus_coverage"] = 95.0
+    calls = [split, incomplete]
+
+    allele_calling.extract_novel_alleles(calls, {"locusA_1": "ATGGCTTAA", "locusA_2": "ATGGCTTAA"})
+
+    assert split["novel_allele_status"] == allele_calling.NOVEL_HASHED
+    assert incomplete["novel_allele_status"] == allele_calling.NOVEL_LOW_COVERAGE
 
 
 def test_is_clean_sequence():

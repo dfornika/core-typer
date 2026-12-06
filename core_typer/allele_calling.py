@@ -32,8 +32,26 @@ def empty_evidence_fields():
         assembly/CDS input, where the locus lies - the contig (--assembly) or
         CDS (--cds) the allele region is on, 1-based inclusive, and the strand
         the allele reads on
+      - multicopy / multicopy_evidence: whether the locus may be present in
+        more than one copy, and the evidence: "depth" / "mixed_bases" (reads,
+        see read_evidence) or "multiple_hits" (assembly/CDS: hits to more than
+        one distinct CDS)
+      - read input only, from the second kma pass (see read_evidence):
+        read_depth, min_read_depth, low_depth_positions, conflict_positions,
+        median_conflict_minor_fraction, conflict_span, copy_number, and
+        consensus_coverage (the second pass's template coverage)
     """
     return {
+        "multicopy": False,
+        "multicopy_evidence": None,
+        "read_depth": None,
+        "min_read_depth": None,
+        "low_depth_positions": None,
+        "conflict_positions": None,
+        "median_conflict_minor_fraction": None,
+        "conflict_span": None,
+        "copy_number": None,
+        "consensus_coverage": None,
         "novel_allele_status": None,
         "observed_sequence": None,
         "observed_length": None,
@@ -233,22 +251,22 @@ def find_possible_multicopy_loci(parsed_kma_result, min_depth_ratio=MULTICOPY_MI
     return multicopy_records
 
 
-def write_possible_multicopy_loci(multicopy_records, multicopy_loci_path):
+def annotate_multiple_hit_loci(allele_calls, parsed_result, min_depth_ratio=MULTICOPY_MIN_DEPTH_RATIO):
     """
-    Write possible multi-copy locus evidence to a CSV file, one row per hit.
+    Flag loci with more than one substantial hit (find_possible_multicopy_loci)
+    as possibly multi-copy, in place: multicopy True, multicopy_evidence
+    "multiple_hits". Used for assembly/CDS input, where each hit is a distinct
+    CDS; read input uses read_evidence instead.
 
-    :param multicopy_records: Records from find_possible_multicopy_loci
-    :type multicopy_records: list[dict]
-    :param multicopy_loci_path: The path to write the report to
-    :type multicopy_loci_path: str
-    :return: None
+    :return: Number of loci flagged
+    :rtype: int
     """
-    fieldnames = ["locus_id", "allele_id", "query_identity", "template_coverage", "depth", "score"]
-    with open(multicopy_loci_path, 'w') as f:
-        writer = csv.DictWriter(f, delimiter=',', fieldnames=fieldnames)
-        writer.writeheader()
-        for record in multicopy_records:
-            writer.writerow(record)
+    flagged = {record["locus_id"] for record in find_possible_multicopy_loci(parsed_result, min_depth_ratio)}
+    for allele_call in allele_calls:
+        if allele_call["locus_id"] in flagged:
+            allele_call["multicopy"] = True
+            allele_call["multicopy_evidence"] = "multiple_hits"
+    return len(flagged)
 
 
 def count_ambiguous_bases(sequence):
@@ -301,17 +319,23 @@ def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.
     For each "divergent" locus (best hit found, but below the identity/
     coverage thresholds) that nonetheless has full template coverage, pull
     its observed consensus sequence out of kma's "-ef" fsa output and hash
-    it - a candidate for submission as a genuinely new allele. Requires full
-    coverage (not just whatever --min-coverage the user configured for
-    general calling) since a novel allele candidate needs to be complete to
-    be submittable, and requires a clean (unambiguous) consensus, matching
-    what CGE cgMLSTFinder does for its "hypothetical new allele" output.
+    it - a candidate for submission as a genuinely new allele.
+
+    consensus_by_template should come from the second kma pass (see
+    read_evidence), where each locus's reads all align to its best allele.
+    Coverage is judged on that pass too (consensus_coverage, falling back to
+    the first pass's template_coverage when it's absent): full coverage is
+    required (not just whatever --min-coverage the user configured for
+    general calling) since a novel allele needs to be complete. The consensus
+    must also be clean - only uppercase A/C/G/T; kma writes a base in
+    lowercase when it isn't significantly better supported than the
+    alternatives, i.e. very low depth or conflicting reads - and have no
+    internal stop codons, the same filter assembly input uses.
 
     Mutates every divergent allele_call in place: novel_allele_status records
     the outcome (NOVEL_HASHED, or why not), the consensus and its stats are
     stored whenever one was found (see empty_evidence_fields), and
-    novel_allele_hash is set for qualifying loci. internal_stops is reported
-    but not (yet) used as a filter for read input.
+    novel_allele_hash is set for qualifying loci.
 
     :param allele_calls: One allele call record per locus, in scheme order
     :type allele_calls: list[dict]
@@ -326,7 +350,10 @@ def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.
     for allele_call in allele_calls:
         if allele_call["call_status"] != "divergent":
             continue
-        if allele_call["template_coverage"] is None or allele_call["template_coverage"] < min_coverage:
+        coverage = allele_call.get("consensus_coverage")
+        if coverage is None:
+            coverage = allele_call["template_coverage"]
+        if coverage is None or coverage < min_coverage:
             allele_call["novel_allele_status"] = NOVEL_LOW_COVERAGE
             continue
 
@@ -337,6 +364,9 @@ def extract_novel_alleles(allele_calls, consensus_by_template, min_coverage=100.
         _record_observed_sequence(allele_call, consensus)
         if not is_clean_sequence(consensus):
             allele_call["novel_allele_status"] = NOVEL_AMBIGUOUS
+            continue
+        if allele_call["internal_stops"] > 0:
+            allele_call["novel_allele_status"] = NOVEL_INTERNAL_STOP
             continue
 
         allele_call["novel_allele_status"] = NOVEL_HASHED
@@ -628,11 +658,20 @@ ALLELE_CALLS_FIELDNAMES = [
     "closest_allele_hash",
     "novel_allele_hash",
     "multicopy",
+    "multicopy_evidence",
+    "copy_number",
     "query_identity",
     "template_identity",
     "template_coverage",
     "query_coverage",
     "depth",
+    "read_depth",
+    "min_read_depth",
+    "low_depth_positions",
+    "conflict_positions",
+    "median_conflict_minor_fraction",
+    "conflict_span",
+    "consensus_coverage",
     "score",
     "evalue",
     "template_length",
@@ -648,12 +687,13 @@ ALLELE_CALLS_FIELDNAMES = [
 ]
 
 
-def write_allele_calls(allele_calls_file, allele_calls, sample_id=None, allele_format=None, multicopy_loci=None):
+def write_allele_calls(allele_calls_file, allele_calls, sample_id=None, allele_format=None):
     """
     Write allele calls - the per-locus evidence behind the profile - to a CSV
     file, one row per locus in the scheme. Columns are ALLELE_CALLS_FIELDNAMES:
       - allele: the value written to allele_profile.csv for this locus
-      - multicopy: True if the locus is in possible_multicopy_loci.csv
+      - multicopy / multicopy_evidence / copy_number and the read_* evidence
+        fields: see empty_evidence_fields and read_evidence
       - novel_allele_status and the observed-sequence/location fields: see
         empty_evidence_fields
     Fields that don't apply to the input type (depth/query_coverage for
@@ -667,12 +707,9 @@ def write_allele_calls(allele_calls_file, allele_calls, sample_id=None, allele_f
     :type sample_id: str | None
     :param allele_format: "hash" or "id" - see profile_allele()
     :type allele_format: str | None
-    :param multicopy_loci: Locus ids flagged as possible multi-copy
-    :type multicopy_loci: set[str] | None
     :return: None
     """
     allele_format = allele_format or DEFAULT_ALLELE_FORMAT
-    multicopy_loci = multicopy_loci or set()
     with open(allele_calls_file, 'w') as f:
         writer = csv.DictWriter(f, delimiter=',', fieldnames=ALLELE_CALLS_FIELDNAMES)
         writer.writeheader()
@@ -680,7 +717,7 @@ def write_allele_calls(allele_calls_file, allele_calls, sample_id=None, allele_f
             output_record = {fieldname: allele_call.get(fieldname) for fieldname in ALLELE_CALLS_FIELDNAMES}
             output_record["sample_id"] = sample_id
             output_record["allele"] = profile_allele(allele_call, allele_format)
-            output_record["multicopy"] = allele_call["locus_id"] in multicopy_loci
+            output_record["multicopy"] = bool(allele_call.get("multicopy"))
             writer.writerow(output_record)
 
 
