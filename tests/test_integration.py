@@ -185,3 +185,39 @@ def test_locidex_db_reads_builds_kma_index_and_calls_hashes(tmp_path):
     assert set(run_metadata["inputs"]) == {"R1", "R2"}
     assert run_metadata["tool_versions"]["kma"].startswith("KMA")
     assert run_metadata["parameters"]["allele_format"] == "hash"
+
+
+def test_reads_second_pass_flags_duplicated_locus(tmp_path):
+    """A locus present twice in the genome draws ~2x the reads: the second
+    pass's depth evidence flags it (copy_number ~2); other loci stay ~1."""
+    from conftest import make_locidex_db
+    scheme_records, genome, true_profile = synthetic_scheme.generate_scheme(
+        num_loci=12, alleles_per_locus=3, locus_length=600, seed=7,
+    )
+    seqs = dict(scheme_records)
+    duplicated = "locus004"
+    extra_copy = seqs[f"{duplicated}_{true_profile[duplicated]}"]
+    genome = genome + "ACGTTGCA" * 25 + extra_copy + "TTGACCAG" * 25
+    db = tmp_path / "locidex_db"
+    make_locidex_db(scheme_records, str(db), build_blast=False)
+    genome_fasta = tmp_path / "genome.fasta"
+    synthetic_scheme.write_fasta([("genome", genome)], str(genome_fasta))
+    r1, r2 = simulate_reads.simulate(
+        genome_fasta=str(genome_fasta), outdir=str(tmp_path / "reads"),
+        depth=60, read_length=125, error_rate=0.0, mutation_rate=0.0, seed=3,
+    )
+
+    outdir = tmp_path / "out"
+    _run_core_typer(r1, r2, str(db), str(outdir), str(tmp_path / "tmp"), allele_format="hash")
+
+    calls = {row["locus_id"]: row for row in csv.DictReader(open(outdir / "allele_calls.csv"))}
+    dup = calls[duplicated]
+    assert dup["multicopy"] == "True"
+    assert "depth" in dup["multicopy_evidence"]
+    assert 1.7 <= float(dup["copy_number"]) <= 2.5
+    others = [row for locus, row in calls.items() if locus != duplicated]
+    assert all(row["multicopy"] == "False" for row in others)
+    # (no lower bound: the first locus sits at the contig's edge, where simulated pairs thin out)
+    assert all(float(row["copy_number"]) <= 1.4 for row in others)
+    qc_row = list(csv.DictReader(open(outdir / "qc.csv")))[0]
+    assert qc_row["num_possible_multicopy_loci"] == "1"

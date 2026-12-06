@@ -18,6 +18,7 @@ from . import utils
 from . import merge
 from . import metadata
 from . import scheme as scheme_mod
+from . import read_evidence
 
 
 def main():
@@ -36,8 +37,8 @@ def main():
                         help='Allele identifiers in allele_profile.csv: md5 content hashes (locidex/GAS-compatible; requires a hash-prepared scheme) or the scheme\'s allele ids (default: %(default)s)')
     parser.add_argument('--min-identity', type=float, default=100.0, help='Minimum percent identity (default: 100.0)')
     parser.add_argument('--min-coverage', type=float, default=100.0, help='Minimum percent coverage (default: 100.0)')
-    parser.add_argument('--multicopy-depth-ratio', type=float, default=allele_calling.MULTICOPY_MIN_DEPTH_RATIO,
-                        help='For read input, minimum depth of a secondary hit relative to a locus\'s best hit for the locus to be flagged as possible multi-copy (default: %(default)s)')
+    parser.add_argument('--duplicate-depth-ratio', type=float, default=read_evidence.DUPLICATE_MIN_DEPTH_RATIO,
+                        help='For read input, flag a locus as possibly multi-copy when its read depth is at least this many times the genome-wide baseline (default: %(default)s)')
     parser.add_argument('--R1', help='Read 1')
     parser.add_argument('--R2', help='Read 2')
     parser.add_argument('--assembly', help='Assembly/contigs fasta; CDS are extracted with pyrodigal before typing (alternative to --R1/--R2)')
@@ -110,10 +111,6 @@ def main():
         parsed_alignment_result = parsers.parse_kma_result(kma_result_file, template_parser=scheme.parse_template)
         logging.debug(f"Parsing kma result file completed: {kma_result_file}")
         locus_ids = scheme.locus_ids(is_blast=False)
-        kma_fsa_file = os.path.join(analysis_tmpdir, "kma-out.fsa")
-        logging.debug(f"Parsing kma consensus fasta file: {kma_fsa_file}")
-        consensus_by_template = parsers.parse_kma_consensus_fasta(kma_fsa_file)
-        logging.debug(f"Parsing kma consensus fasta file completed: {kma_fsa_file}")
 
     allele_calls = allele_calling.build_complete_allele_calls(
         locus_ids,
@@ -121,6 +118,28 @@ def main():
         min_identity=args.min_identity,
         min_coverage=args.min_coverage,
     )
+
+    if is_blast:
+        num_multicopy = allele_calling.annotate_multiple_hit_loci(allele_calls, parsed_alignment_result)
+    else:
+        # Second pass: realign the reads against only the best allele of each
+        # locus, so a locus's reads aren't split across its catalogued alleles.
+        # Its consensus is used for novel alleles and its per-position counts
+        # for the read evidence / duplicate flag (see read_evidence).
+        pass2_prefix = read_evidence.run_second_pass(
+            allele_calls, scheme.fasta, alignment_params['scheme'], args.R1, args.R2, analysis_tmpdir, threads=args.threads,
+        )
+        if pass2_prefix is None:
+            consensus_by_template = {}
+        else:
+            pass2_results = parsers.parse_kma_result(f"{pass2_prefix}.res", template_parser=scheme.parse_template)
+            baseline = read_evidence.annotate_read_evidence(
+                allele_calls, f"{pass2_prefix}.mat.gz", pass2_results, min_depth_ratio=args.duplicate_depth_ratio,
+            )
+            logging.info(f"Second pass baseline read depth: {baseline}")
+            consensus_by_template = parsers.parse_kma_consensus_fasta(f"{pass2_prefix}.fsa")
+        num_multicopy = sum(1 for call in allele_calls if call.get("multicopy"))
+    logging.info(f"{num_multicopy} locus/loci flagged as possibly multi-copy")
 
     if is_blast:
         # The sample's own sequence at each divergent locus comes from the
@@ -143,14 +162,7 @@ def main():
     num_rejected = allele_calling.write_rejected_novel_alleles(allele_calls, rejected_novel_alleles_file, sample_id=sample_id)
     logging.info(f"Writing {num_rejected} rejected novel allele candidate(s): {rejected_novel_alleles_file}")
 
-    possible_multicopy_loci = allele_calling.find_possible_multicopy_loci(parsed_alignment_result, min_depth_ratio=args.multicopy_depth_ratio)
-    multicopy_loci_file = os.path.join(args.outdir, "possible_multicopy_loci.csv")
-    num_multicopy_loci = len({record["locus_id"] for record in possible_multicopy_loci})
-    logging.info(f"Writing {num_multicopy_loci} possible multicopy locus/loci: {multicopy_loci_file}")
-    allele_calling.write_possible_multicopy_loci(possible_multicopy_loci, multicopy_loci_file)
-    logging.debug(f"Writing possible multicopy loci completed: {multicopy_loci_file}")
-
-    qc_stats = qc.calculate_qc_stats(allele_calls, possible_multicopy_loci)
+    qc_stats = qc.calculate_qc_stats(allele_calls)
 
     qc_stats_file = os.path.join(args.outdir, 'qc.csv')
     logging.info(f"Writing QC stats: {qc_stats_file}")
@@ -159,10 +171,7 @@ def main():
 
     allele_calls_file = os.path.join(args.outdir, "allele_calls.csv")
     logging.info(f"Writing allele calls: {allele_calls_file}")
-    allele_calling.write_allele_calls(
-        allele_calls_file, allele_calls, sample_id=sample_id, allele_format=args.allele_format,
-        multicopy_loci={record["locus_id"] for record in possible_multicopy_loci},
-    )
+    allele_calling.write_allele_calls(allele_calls_file, allele_calls, sample_id=sample_id, allele_format=args.allele_format)
     logging.debug(f"Writing allele calls completed: {allele_calls_file}")
 
     allele_profile_file = os.path.join(args.outdir, "allele_profile.csv")
@@ -175,7 +184,6 @@ def main():
         "allele_calls": allele_calls_file,
         "novel_alleles": novel_alleles_file,
         "rejected_novel_alleles": rejected_novel_alleles_file,
-        "possible_multicopy_loci": multicopy_loci_file,
         "qc": qc_stats_file,
     }
     if is_blast:
